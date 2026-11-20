@@ -254,7 +254,28 @@ def evaluate_model(name, model, batches, rows, reference_embeddings, *, seed, dr
                        "state_dict_serialization": serialized_state_report(model)}
 
 
+def validate_biosses_protocol(args):
+    """Fail closed if a run is not the frozen additional-domain protocol."""
+    expected = {'pairs': 0, 'max_length': 128, 'batch': 16,
+                'seed': 149, 'bootstrap_draws': 2000, 'timing_repeats': 5}
+    if any(getattr(args, key) != value for key, value in expected.items()):
+        raise ValueError('BIOSSES protocol requires pairs=0, max-length=128, batch=16, '
+                         'seed=149, bootstrap-draws=2000 and timing-repeats=5')
+    if not args.biosses_audit:
+        raise ValueError('BIOSSES protocol requires --biosses-audit from the frozen sample')
+
+
 def run(args):
+    gpu_preflight = None
+    if args.evaluation == 'biosses-test':
+        validate_biosses_protocol(args)
+        # The interleaved harness has a conservative Windows game/GPU guard.
+        # These checks cannot detect every workload, and timings remain diagnostic.
+        from research_bnb_interleaved import check_idle_gpu, check_no_known_game
+        gpu_preflight = check_idle_gpu(20)
+    else:
+        def check_no_known_game():
+            return None
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA required; this benchmark has no CPU fallback")
     if torch.cuda.get_device_capability() != (12, 0):
@@ -271,21 +292,36 @@ def run(args):
     oq_inventory = validate_openquant_manifest(manifest, source_sha)
     bnb = load_bnb(args.bnb_package_root)
 
-    if args.evaluation == 'sickr-test':
+    heldout_audit = None
+    if args.evaluation == 'biosses-test':
+        from research_heldout_biosses import load_heldout, validate_frozen_audit
+        dataset, indices, heldout_audit = load_heldout()
+        heldout_audit['frozen_audit_sha256'] = validate_frozen_audit(args.biosses_audit, heldout_audit)
+        dataset_name, revision, split = (heldout_audit['dataset'],
+                                         heldout_audit['revision'], heldout_audit['split'])
+    elif args.evaluation == 'sickr-test':
         dataset_name, revision, split = 'mteb/sickr-sts', SICKR_REVISION, 'test'
     else:
         dataset_name, revision, split = 'sentence-transformers/stsb', STSB_REVISION, 'validation'
-    dataset = load_dataset(dataset_name, revision=revision, split=split)
+    if heldout_audit is None:
+        dataset = load_dataset(dataset_name, revision=revision, split=split)
     required = {"sentence1", "sentence2", "score"}
     if not required.issubset(dataset.column_names) or len(dataset) < 3:
         raise ValueError("unexpected or insufficient pinned STS-B validation data")
     if args.pairs and args.pairs > len(dataset):
         raise ValueError('requested pairs exceed dataset size')
-    indices = (sorted(random.Random(args.seed).sample(range(len(dataset)), args.pairs))
-               if args.pairs else list(range(len(dataset))))
+    if heldout_audit is None:
+        indices = (sorted(random.Random(args.seed).sample(range(len(dataset)), args.pairs))
+                   if args.pairs else list(range(len(dataset))))
     rows = [dataset[i] for i in indices]
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=True)
     batches = tokenize_batches(tokenizer, rows, args.batch, args.max_length)
+    if heldout_audit is not None:
+        texts = [row[key] for row in rows for key in ('sentence1', 'sentence2')]
+        tokenized = tokenizer(texts, truncation=False, padding=False)
+        lengths = [len(ids) for ids in tokenized['input_ids']]
+        heldout_audit['truncated_sentence_count'] = sum(length > args.max_length for length in lengths)
+        heldout_audit['longest_untruncated_tokens'] = max(lengths)
 
     # Establish full-precision task reference first, then unload it before the
     # other model variants to keep device memory low and avoid model overlap.
@@ -296,6 +332,7 @@ def run(args):
     fp32_timing = time_eager_full_dataset(fp32, batches, repeats=args.timing_repeats)
     fp32_storage = model_tensor_storage_bytes(fp32)
     del fp32
+    check_no_known_game()
 
     results = {}
     embeddings_by_method = {}
@@ -307,6 +344,7 @@ def run(args):
         seed=args.seed, draws=args.bootstrap_draws, timing_repeats=args.timing_repeats)
     embeddings_by_method["fp16_full_model"] = fp16_emb
     del fp16
+    check_no_known_game()
 
     load_started = time.perf_counter()
     oq, oq_counts = load_packed_model(args.openquant_checkpoint)
@@ -320,6 +358,7 @@ def run(args):
     embeddings_by_method["openquant_full_packed_group32"] = oq_emb
     oq_state_serialization = results["openquant_full_packed_group32"]["state_dict_serialization"]
     del oq
+    check_no_known_game()
 
     load_started = time.perf_counter()
     bnb_model = load_fp32_reference(args.source).to(device="cuda", dtype=torch.float16).eval()
@@ -329,14 +368,20 @@ def run(args):
         "bitsandbytes_full_linear_nf4_fp16", bnb_model, batches, rows, fp32_embeddings,
         seed=args.seed, draws=args.bootstrap_draws, timing_repeats=args.timing_repeats)
     embeddings_by_method["bitsandbytes_full_linear_nf4_fp16"] = bnb_emb
+    check_no_known_game()
 
     labels = [float(row["score"]) for row in rows]
-    if args.evaluation == 'sickr-test':
+    if args.evaluation in ('sickr-test', 'biosses-test'):
         paired = component_correlation_deltas(labels, pair_scores(oq_emb), pair_scores(bnb_emb),
                                                sentence_components(rows), seed=args.seed, draws=args.bootstrap_draws)
     else:
         paired = paired_correlation_deltas(labels, pair_scores(oq_emb), pair_scores(bnb_emb),
                                             seed=args.seed, draws=args.bootstrap_draws)
+    fp16_comparison = None
+    if heldout_audit is not None:
+        fp16_comparison = component_correlation_deltas(
+            labels, pair_scores(fp16_emb), pair_scores(oq_emb), sentence_components(rows),
+            seed=args.seed, draws=args.bootstrap_draws)
     oq_path = Path(args.openquant_checkpoint)
     oq_file_bytes = oq_path.stat().st_size
     oq_manifest_bytes = manifest_path.stat().st_size
@@ -362,6 +407,8 @@ def run(args):
         "dataset_revision": revision,
         "split": split,
         "dataset_fingerprint": dataset._fingerprint,
+        "heldout_sample_audit": heldout_audit,
+        "biosses_gpu_preflight_utilization_percent": gpu_preflight,
         "sample_indices": indices,
         "pair_count": len(rows),
         "precision_and_scope": {
@@ -390,6 +437,7 @@ def run(args):
                            "timing": fp32_timing},
         "results": results,
         "paired_labeled_correlation_delta_bnb_minus_openquant": paired,
+        "paired_labeled_correlation_delta_openquant_minus_fp16": fp16_comparison,
         "storage_accounting": {
             "definition": "exact Safetensors bytes for OpenQuant archived artifact; exact in-memory Safetensors serialization of full state_dict for FP16/BnB variants; BNB per-layer state_dict accounting includes packed weight and quant_state tensors. Registered storage excludes BNB quant_state attributes unless registered, so state serialization is authoritative for BNB total.",
             "openquant_full_checkpoint_disk_bytes_including_manifest": oq_file_bytes + oq_manifest_bytes,
@@ -405,8 +453,8 @@ def run(args):
             "conversion_seconds": "reported separately for BNB layer quantization; OpenQuant timing includes loading the already packed checkpoint, not repacking",
         },
         "caveat": (
-            "This compares different full-model formats and precisions by design. Both datasets have been explored in earlier work. "
-            "SICK-R uses exact-sentence connected-component bootstrap; STS-B uses pair bootstrap. Neither captures all semantic dependence. Storage describes serialized tensors/artifact bytes, not allocator peak or package/runtime overhead. "
+            "This compares different full-model formats and precisions by design. STS-B and SICK-R have been explored in earlier work; BIOSSES is a small additional-domain check. "
+            "SICK-R and BIOSSES use exact-sentence connected-component bootstrap; STS-B uses pair bootstrap. Neither captures all semantic dependence. Storage describes serialized tensors/artifact bytes, not allocator peak or package/runtime overhead. "
             "Eager timings are fixed-order, include H2D copies, exclude tokenization and output copies, and do not establish CUDA graph performance."
         ),
     }
@@ -444,7 +492,8 @@ def main(argv=None):
     parser.add_argument("--openquant-checkpoint", default=str(DEFAULT_OPENQUANT))
     parser.add_argument("--output", required=True, help="new report path; existing files are never overwritten")
     parser.add_argument("--batch", type=int, default=32)
-    parser.add_argument("--evaluation", choices=('stsb-validation', 'sickr-test'), default='stsb-validation')
+    parser.add_argument("--evaluation", choices=('stsb-validation', 'sickr-test', 'biosses-test'), default='stsb-validation')
+    parser.add_argument("--biosses-audit", help='previously frozen sample-audit JSON for BIOSSES protocol')
     parser.add_argument("--pairs", type=int, default=0, help='sample count; zero means full split')
     parser.add_argument("--max-length", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)

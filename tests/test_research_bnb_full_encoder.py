@@ -3,6 +3,7 @@ for dependency in ('torch', 'triton', 'transformers', 'datasets', 'scipy', 'safe
     pytest.importorskip(dependency)
 
 import torch
+from types import SimpleNamespace
 import research_bnb_full_encoder as benchmark
 from research_bnb_full_encoder import validate_openquant_manifest
 
@@ -45,3 +46,14 @@ def test_model_report_labels_reference_precision_and_serializes(monkeypatch):
     assert result['quality_vs_fp32']['pearson_delta_vs_fp32'] == pytest.approx(0.)
     assert 'pearson_delta_vs_fp16' not in result['quality_vs_fp32']
     assert result['state_dict_serialization']['serialized_bytes_including_header'] > 0
+
+
+def test_biosses_requires_frozen_settings():
+    values = dict(pairs=0, max_length=128, batch=16, seed=149,
+                  bootstrap_draws=2000, timing_repeats=5, biosses_audit='audit.json')
+    benchmark.validate_biosses_protocol(SimpleNamespace(**values))
+    for key in values:
+        altered = dict(values)
+        altered[key] = None
+        with pytest.raises(ValueError):
+            benchmark.validate_biosses_protocol(SimpleNamespace(**altered))
