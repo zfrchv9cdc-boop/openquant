@@ -38,8 +38,11 @@ def paired_spearman_delta_interval(gold, base, candidate, seed, draws=1000):
         denom = np.sqrt(np.sum(a*a, axis=1) * np.sum(b*b, axis=1))
         return np.divide(numerator, denom, out=np.full_like(numerator, np.nan), where=denom != 0)
     delta = correlation(centered[0], centered[2]) - correlation(centered[0], centered[1])
-    if not np.isfinite(delta).all():
-        raise ValueError('constant bootstrap sample prevents correlation')
+    # Some resamples can be constant even when the original scores vary.
+    # Drop those draws; intervals are conditional on nonconstant resamples.
+    delta = delta[np.isfinite(delta)]
+    if delta.size == 0:
+        raise ValueError('all bootstrap samples have undefined correlation')
     return [float(v) for v in np.quantile(delta, [.025, .975])]
 
 

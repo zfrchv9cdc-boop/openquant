@@ -1,4 +1,6 @@
 import pytest
+for dependency in ('torch', 'triton', 'transformers', 'datasets', 'scipy', 'safetensors'):
+    pytest.importorskip(dependency)
 import torch
 from research_profile_layers import relative_l2, median_interval
 

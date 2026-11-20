@@ -1,4 +1,6 @@
 import pytest
+for dependency in ('torch', 'triton', 'transformers', 'datasets', 'scipy', 'safetensors'):
+    pytest.importorskip(dependency)
 import torch
 from research_packed_plan import packed_layers, tensor_bytes
 

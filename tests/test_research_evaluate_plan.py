@@ -1,4 +1,6 @@
 import pytest
+for dependency in ('torch', 'triton', 'transformers', 'datasets', 'scipy', 'safetensors'):
+    pytest.importorskip(dependency)
 from research_evaluate_plan import validate_plan
 
 

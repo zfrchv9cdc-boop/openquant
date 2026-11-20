@@ -36,6 +36,8 @@ def test_cuda_existing_kernel_matches_clipped_decode():
     import torch
     if not torch.cuda.is_available():
         pytest.skip('CUDA required')
+    for dependency in ('triton', 'transformers', 'safetensors'):
+        pytest.importorskip(dependency)
     from openquant.inference_v07 import PackedInt4Linear
     w = np.random.default_rng(1).normal(size=(17, 65)).astype(np.float32)
     q = quantize_clipped(w, np.linspace(.1, 2, 65), 16)
