@@ -9,7 +9,7 @@ for dependency in ('torch', 'triton', 'transformers', 'datasets', 'scipy', 'safe
 import torch
 import numpy as np
 from openquant.groupwise import quantize_int4_groupwise, dequantize_int4_groupwise
-from openquant.research_fused_embedding import fused_packed_embedding
+from openquant.research_fused_embedding import fused_packed_embedding, _packed_embedding_kernel
 import research_fused_embedding_benchmark as benchmark
 from openquant.inference_v07 import PackedInt4Embedding
 
@@ -21,6 +21,26 @@ def test_triton_kernel_in_cpu_interpreter():
     result = subprocess.run([sys.executable, str(root / 'tests' / 'triton_embedding_interpreter_check.py')],
                             cwd=root, env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_count_is_runtime_and_not_specialized():
+    count = next(parameter for parameter in _packed_embedding_kernel.params if parameter.name == 'COUNT')
+    assert not count.is_constexpr and count.do_not_specialize
+
+
+@pytest.mark.skipif(os.environ.get('OPENQUANT_RUN_TRITON_AOT') != '1',
+                    reason='offline CUDA compiler test requires explicit opt-in')
+def test_offline_sm120_compiler_generates_real_binaries(tmp_path):
+    import json
+    root = Path(__file__).resolve().parents[1]
+    output = tmp_path / 'aot.json'
+    result = subprocess.run([sys.executable, str(root / 'research_fused_embedding_aot.py'),
+                             '--output', str(output)], cwd=root, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(output.read_text(encoding='utf-8'))
+    assert report['status'] == 'offline_cuda_compilation_not_gpu_execution'
+    assert len(report['cases']) == 4
+    assert all(case['cubin_bytes'] > 0 and case['ptx_bytes'] > 0 for case in report['cases'])
 
 
 @pytest.mark.parametrize('ids,packed,scales,dim,group', [

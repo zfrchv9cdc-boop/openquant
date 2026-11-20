@@ -12,11 +12,15 @@ for dimension, group in ((1, 2), (7, 4), (8, 4), (17, 8), (384, 32)):
     padded = ((dimension + group - 1) // group) * group
     packed = torch.from_numpy(q.data.reshape(5, padded // 2).copy())
     scales = torch.from_numpy(q.scales.copy())
-    ids = torch.tensor([4, 0, 2, 2, -1, 5], dtype=torch.int64)
-    output = torch.empty((len(ids), dimension), dtype=torch.float32)
-    _packed_embedding_kernel[(triton.cdiv(output.numel(), 256),)](
-        ids, packed, scales, output, len(ids), dimension, padded, 5, group, 256, num_warps=4)
-    expected = dequantize_int4_groupwise(q)[ids[:4].numpy()]
-    np.testing.assert_array_equal(output[:4].numpy(), expected)
-    assert torch.isnan(output[4:]).all().item()
+    all_ids = torch.tensor([4, 0, 2, 2, -1, 5], dtype=torch.int64)
+    for count in (1, 3, 6):
+        ids = all_ids[:count]
+        output = torch.empty((count, dimension), dtype=torch.float32)
+        _packed_embedding_kernel[(triton.cdiv(output.numel(), 256),)](
+            ids, packed, scales, output, count, dimension, padded, 5, group, 256, num_warps=4)
+        valid_count = min(count, 4)
+        expected = dequantize_int4_groupwise(q)[ids[:valid_count].numpy()]
+        np.testing.assert_array_equal(output[:valid_count].numpy(), expected)
+        if count > 4:
+            assert torch.isnan(output[4:]).all().item()
 print('CPU Triton interpreter cases passed; CUDA is not validated')

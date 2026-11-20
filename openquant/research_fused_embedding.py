@@ -10,9 +10,9 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=['COUNT'])
 def _packed_embedding_kernel(IDS, PACKED, SCALES, OUTPUT,
-                             COUNT: tl.constexpr, DIM: tl.constexpr,
+                             COUNT, DIM: tl.constexpr,
                              PADDED: tl.constexpr, VOCAB: tl.constexpr,
                              GROUP: tl.constexpr, BLOCK: tl.constexpr):
     offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -60,6 +60,8 @@ def fused_packed_embedding(ids, packed, scales, dimension, group_size, *, truste
     vocab = packed.shape[0]
     if vocab < 1 or packed.shape[1] != padded // 2 or scales.shape != (vocab, padded // group_size):
         raise ValueError('packed and scale dimensions do not match the embedding')
+    if ids.numel() * dimension > 2**31 - 1:
+        raise ValueError('embedding output exceeds supported 32-bit kernel indexing')
     if ids.numel() and not trusted_indices:
         if int(ids.min().item()) < 0 or int(ids.max().item()) >= vocab:
             raise ValueError('embedding index out of range')
