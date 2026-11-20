@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import random
 import sys
 import time
 
@@ -30,6 +31,7 @@ from openquant.inference_v07 import (
 
 DEFAULT_LAYERS = [f"encoder.layer.{i}.intermediate.dense" for i in (0, 2, 4, 5)]
 STSB_REVISION = "ab7a5ac0e35aa22088bdcf23e7fd99b220e53308"
+SICKR_REVISION = "b93b4e08b707e9c9bc478e543495c3ced0b9d81e"
 BNB_VERSION = "0.50.2"
 GROUP_SIZE = 64
 
@@ -170,6 +172,111 @@ def paired_correlation_deltas(
         "bootstrap_draws": draws,
         "chunk_draws": chunk_draws,
         "seed": seed,
+    }
+
+
+def _normal_sentence(text):
+    return " ".join(str(text).casefold().split())
+
+
+def exclude_sentence_overlap(calibration, evaluation):
+    """Exclude SICK-R pairs sharing exact normalized sentences with calibration."""
+    seen = {_normal_sentence(row[key]) for row in calibration
+            for key in ("sentence1", "sentence2")}
+    kept = [row for row in evaluation
+            if _normal_sentence(row["sentence1"]) not in seen
+            and _normal_sentence(row["sentence2"]) not in seen]
+    return kept, len(evaluation) - len(kept)
+
+
+def sentence_components(rows):
+    """Pair-index clusters connected by exact normalized sentence reuse."""
+    parent = {}
+
+    def find(value):
+        parent.setdefault(value, value)
+        if parent[value] != value:
+            parent[value] = find(parent[value])
+        return parent[value]
+
+    def union(a, b):
+        root_a, root_b = find(a), find(b)
+        if root_a != root_b:
+            parent[root_b] = root_a
+
+    for row in rows:
+        union(_normal_sentence(row["sentence1"]), _normal_sentence(row["sentence2"]))
+    groups = {}
+    for index, row in enumerate(rows):
+        groups.setdefault(find(_normal_sentence(row["sentence1"])), []).append(index)
+    return [np.asarray(indices, dtype=np.int64) for indices in groups.values()]
+
+
+def component_correlation_deltas(labels, baseline, candidate, components, *, seed=42, draws=1000):
+    """Paired Pearson/Spearman delta CIs resampling sentence-reuse components.
+
+    Spearman ranking is recomputed within each cluster bootstrap sample. One
+    replicate is materialized at a time, bounding temporary memory to O(pairs).
+    """
+    arrays = [np.asarray(value, dtype=np.float64)
+              for value in (labels, baseline, candidate)]
+    if any(value.ndim != 1 or len(value) < 3 or value.shape != arrays[0].shape
+           or not np.isfinite(value).all() for value in arrays):
+        raise ValueError("expected matching finite one-dimensional scores")
+    if not components or any(len(group) == 0 for group in components):
+        raise ValueError("need nonempty sentence components")
+    all_indices = np.concatenate(components)
+    if len(all_indices) != len(arrays[0]) or not np.array_equal(
+            np.sort(all_indices), np.arange(len(arrays[0]))):
+        raise ValueError("sentence components must partition every pair index exactly once")
+    if isinstance(draws, bool) or not isinstance(draws, int) or draws < 1:
+        raise ValueError("draws must be a positive integer")
+    gold, base, cand = arrays
+    def corr(kind, y, x):
+        if np.ptp(y) == 0 or np.ptp(x) == 0:
+            raise ValueError(f"{kind} correlation is undefined")
+        return _corr(kind, y, x)
+    point = {
+        "pearson": corr("pearson", gold, cand) - corr("pearson", gold, base),
+        "spearman": corr("spearman", gold, cand) - corr("spearman", gold, base),
+    }
+    rng = np.random.default_rng(seed)
+    pearson_draws = []
+    spearman_draws = []
+    attempts = 0
+    max_attempts = draws * 20
+    while len(pearson_draws) < draws and attempts < max_attempts:
+        attempts += 1
+        chosen = rng.integers(0, len(components), size=len(components))
+        indices = np.concatenate([components[int(i)] for i in chosen])
+        y, b, c = gold[indices], base[indices], cand[indices]
+        try:
+            p_delta = corr("pearson", y, c) - corr("pearson", y, b)
+            s_delta = corr("spearman", y, c) - corr("spearman", y, b)
+        except ValueError:
+            # Some cluster draws can contain only repeated identical components,
+            # making correlation undefined; redraw rather than report NaNs.
+            continue
+        pearson_draws.append(p_delta)
+        spearman_draws.append(s_delta)
+    if len(pearson_draws) != draws:
+        raise ValueError("too many degenerate component bootstrap samples")
+    pearson_draws = np.asarray(pearson_draws, dtype=np.float64)
+    spearman_draws = np.asarray(spearman_draws, dtype=np.float64)
+    return {
+        "direction": "candidate_minus_baseline",
+        "pearson_delta": float(point["pearson"]),
+        "pearson_delta_component_bootstrap_95pct": [
+            float(value) for value in np.quantile(pearson_draws, [0.025, 0.975])],
+        "spearman_delta": float(point["spearman"]),
+        "spearman_delta_component_bootstrap_95pct": [
+            float(value) for value in np.quantile(spearman_draws, [0.025, 0.975])],
+        "pair_count": int(len(gold)),
+        "component_count": int(len(components)),
+        "bootstrap_draws": draws,
+        "bootstrap_attempts_including_degenerate": attempts,
+        "seed": seed,
+        "resampling_unit": "connected components of exact normalized sentence reuse",
     }
 
 
@@ -439,6 +546,9 @@ def main():
     parser.add_argument("--bootstrap-draws", type=int, default=2000)
     parser.add_argument("--timing-repeats", type=int, default=5)
     parser.add_argument("--layers", nargs=4, default=DEFAULT_LAYERS)
+    parser.add_argument("--evaluation", choices=("stsb-validation", "sickr-test"),
+                        default="stsb-validation",
+                        help="optional external SICK-R test evaluation")
     args = parser.parse_args()
     try:
         names = validate_layer_names(args.layers)
@@ -459,13 +569,37 @@ def main():
         parser.error("local MiniLM safetensors checkpoint is missing")
 
     bnb = import_bnb(args.bnb_package_root)
-    dataset = load_dataset(
-        "sentence-transformers/stsb", revision=STSB_REVISION, split="validation"
-    )
     required = {"sentence1", "sentence2", "score"}
-    if not required.issubset(dataset.column_names) or len(dataset) < 3:
-        raise ValueError("unexpected or insufficient STS-B validation data")
-    rows = list(dataset)
+    calibration_indices = None
+    calibration_fingerprint = None
+    overlap_removed = 0
+    pair_count_before_filter = None
+    if args.evaluation == "stsb-validation":
+        dataset = load_dataset(
+            "sentence-transformers/stsb", revision=STSB_REVISION, split="validation"
+        )
+        if not required.issubset(dataset.column_names) or len(dataset) < 3:
+            raise ValueError("unexpected or insufficient STS-B validation data")
+        rows = list(dataset)
+        dataset_name, dataset_revision, dataset_split = (
+            "sentence-transformers/stsb", STSB_REVISION, "validation")
+        dataset_fingerprint = dataset._fingerprint
+    else:
+        train = load_dataset("sentence-transformers/stsb", revision=STSB_REVISION, split="train")
+        dataset = load_dataset("mteb/sickr-sts", revision=SICKR_REVISION, split="test")
+        if not required.issubset(dataset.column_names) or len(dataset) < 3:
+            raise ValueError("unexpected or insufficient pinned SICK-R test data")
+        pair_count_before_filter = len(dataset)
+        calibration_indices = sorted(random.Random(args.seed).sample(range(len(train)), 128))
+        calibration = [train[index] for index in calibration_indices]
+        rows, overlap_removed = exclude_sentence_overlap(calibration, list(dataset))
+        if len(rows) < 3:
+            raise ValueError("too few SICK-R pairs remain after exact overlap exclusion")
+        dataset_name, dataset_revision, dataset_split = "mteb/sickr-sts", SICKR_REVISION, "test"
+        dataset_fingerprint = dataset._fingerprint
+        calibration_fingerprint = train._fingerprint
+    if not required.issubset(dataset.column_names):
+        raise ValueError("dataset schema is missing sentence1, sentence2, or score")
     labels = [float(row["score"]) for row in rows]
     if not np.isfinite(labels).all():
         raise ValueError("STS-B labels must be finite")
@@ -524,14 +658,25 @@ def main():
 
     openq_drift = np.abs(pair_scores(openquant_embeddings) - pair_scores(reference))
     bnb_drift = np.abs(pair_scores(bnb_embeddings) - pair_scores(reference))
-    paired_quality_delta = paired_correlation_deltas(
-        labels,
-        pair_scores(openquant_embeddings),
-        pair_scores(bnb_embeddings),
-        seed=args.seed,
-        draws=args.bootstrap_draws,
-        chunk_draws=32,
-    )
+    if args.evaluation == "sickr-test":
+        components = sentence_components(rows)
+        paired_quality_delta = component_correlation_deltas(
+            labels,
+            pair_scores(openquant_embeddings),
+            pair_scores(bnb_embeddings),
+            components,
+            seed=args.seed,
+            draws=args.bootstrap_draws,
+        )
+    else:
+        paired_quality_delta = paired_correlation_deltas(
+            labels,
+            pair_scores(openquant_embeddings),
+            pair_scores(bnb_embeddings),
+            seed=args.seed,
+            draws=args.bootstrap_draws,
+            chunk_draws=32,
+        )
     improvement = openq_drift - bnb_drift
     rng = np.random.default_rng(args.seed)
     indices = rng.integers(0, len(improvement), size=(args.bootstrap_draws, len(improvement)))
@@ -540,10 +685,11 @@ def main():
         "status": "measured_cuda_model_evaluation",
         "model": MODEL_ID,
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-        "dataset": "sentence-transformers/stsb",
-        "dataset_revision": STSB_REVISION,
-        "split": "validation",
-        "dataset_fingerprint": dataset._fingerprint,
+        "evaluation": args.evaluation,
+        "dataset": dataset_name,
+        "dataset_revision": dataset_revision,
+        "split": dataset_split,
+        "dataset_fingerprint": dataset_fingerprint,
         "pair_count": len(rows),
         "layers": names,
         "precision": "shared FP16 backbone/inputs/compute; only the selected four Linear weights are quantized",
@@ -559,6 +705,17 @@ def main():
         "capability": list(torch.cuda.get_device_capability()),
         "fp16_reference_timing": fp16_timing,
         "results": results,
+        **({
+            "calibration_dataset": "sentence-transformers/stsb",
+            "calibration_revision": STSB_REVISION,
+            "calibration_split": "train",
+            "calibration_fingerprint": calibration_fingerprint,
+            "calibration_indices_used_only_for_overlap_exclusion": calibration_indices,
+            "evaluation_pairs_before_exact_overlap_filter": pair_count_before_filter,
+            "exact_sentence_overlap_pairs_removed": overlap_removed,
+            "sentence_component_count": len(components),
+            "largest_sentence_component_pairs": max(len(group) for group in components),
+        } if args.evaluation == "sickr-test" else {}),
         "paired_drift_improvement_bnb_minus_openquant": {
             "mean_abs_cosine_drift_reduction": float(improvement.mean()),
             "bootstrap_95pct": [float(v) for v in delta_ci],
@@ -566,10 +723,14 @@ def main():
         },
         "paired_labeled_correlation_delta_bnb_minus_openquant": paired_quality_delta,
         "caveat": (
-            "STS-B validation is used for evaluation and may have informed earlier experiments. "
-            "The interval resamples pairs independently despite shared sentence/dependency structure. "
-            "This is a four-layer intervention; it does not establish whole-model quantization quality, "
-            "speedup, or generalization to an untouched dataset."
+            ("SICK-R test is pinned and external to the sampled STS-B training sentences used only for "
+             "exact normalized overlap exclusion. Its component bootstrap preserves exact sentence reuse, "
+             "but not paraphrase or broader semantic dependence. This remains one model and one test split. "
+             if args.evaluation == "sickr-test" else
+             "STS-B validation is used for evaluation and may have informed earlier experiments. "
+             "The interval resamples pairs independently despite shared sentence/dependency structure. ")
+            + "This is a four-layer intervention; it does not establish whole-model quantization quality, "
+              "speedup, or generalization to further untouched datasets."
         ),
     }
     output.parent.mkdir(parents=True, exist_ok=True)

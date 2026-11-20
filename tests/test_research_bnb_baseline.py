@@ -13,10 +13,13 @@ import torch
 from research_bnb_baseline import (
     bnb_module_storage,
     bnb_quant_state_bytes,
+    component_correlation_deltas,
+    exclude_sentence_overlap,
     openquant_module_storage,
     paired_correlation_deltas,
     paired_metrics,
     pair_scores,
+    sentence_components,
     validate_layer_names,
 )
 
@@ -97,6 +100,45 @@ def test_paired_correlation_bootstrap_rejects_invalid_arrays():
         paired_correlation_deltas([1, 2, 3], [1, 2], [2, 3, 4])
     with pytest.raises(ValueError):
         paired_correlation_deltas([1, 1, 1], [1, 2, 3], [1, 2, 3])
+
+
+def test_sickr_overlap_exclusion_normalizes_case_and_whitespace():
+    calibration = [{"sentence1": " A   sentence ", "sentence2": "Another"}]
+    evaluation = [
+        {"sentence1": "a sentence", "sentence2": "new one"},
+        {"sentence1": "third", "sentence2": "fourth"},
+    ]
+    kept, removed = exclude_sentence_overlap(calibration, evaluation)
+    assert removed == 1
+    assert kept == [evaluation[1]]
+
+
+def test_sentence_components_and_paired_component_bootstrap():
+    rows = [
+        {"sentence1": "a", "sentence2": "b"},
+        {"sentence1": " B ", "sentence2": "c"},
+        {"sentence1": "d", "sentence2": "e"},
+        {"sentence1": "f", "sentence2": "g"},
+        {"sentence1": "x", "sentence2": "y"},
+    ]
+    groups = sentence_components(rows)
+    assert sorted(sorted(group.tolist()) for group in groups) == [[0, 1], [2], [3], [4]]
+    labels = np.array([0.1, 0.2, 0.35, 0.6, 0.8])
+    base = np.array([0.13, 0.19, 0.37, 0.58, 0.75])
+    candidate = np.array([0.11, 0.22, 0.34, 0.62, 0.83])
+    first = component_correlation_deltas(labels, base, candidate, groups, seed=12, draws=64)
+    second = component_correlation_deltas(labels, base, candidate, groups, seed=12, draws=64)
+    assert first == second
+    assert first["resampling_unit"].startswith("connected components")
+    assert first["pair_count"] == 5
+    assert first["component_count"] == 4
+    assert first["pearson_delta_component_bootstrap_95pct"][0] <= first["pearson_delta_component_bootstrap_95pct"][1]
+    assert first["spearman_delta_component_bootstrap_95pct"][0] <= first["spearman_delta_component_bootstrap_95pct"][1]
+
+
+def test_component_bootstrap_rejects_incomplete_partition():
+    with pytest.raises(ValueError):
+        component_correlation_deltas([1, 2, 3], [1, 2, 3], [1, 2, 3], [np.array([0, 1])])
 
 
 def test_bnb_quant_state_byte_accounting_includes_nested_tensors_and_metadata():
