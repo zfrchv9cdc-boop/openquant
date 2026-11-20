@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 CASES = (
@@ -32,7 +33,11 @@ def compile_case(case):
     ptx, cubin = result.asm['ptx'], result.asm['cubin']
     if not ptx or not cubin or result.metadata.arch != 'sm120':
         raise RuntimeError('compiler returned missing or wrong-target artifacts')
+    targets = re.findall(r'^\.target\s+(\S+)', ptx, re.MULTILINE)
+    if len(targets) != 1:
+        raise RuntimeError('PTX does not declare exactly one target')
     return {**case, 'padded_dimension': padded, 'count_type': 'i32 runtime',
+            'ptx_declared_target': targets[0],
             'ptx_bytes': len(ptx.encode('utf-8')), 'ptx_sha256': hashlib.sha256(ptx.encode('utf-8')).hexdigest(),
             'cubin_bytes': len(cubin), 'cubin_sha256': hashlib.sha256(cubin).hexdigest(),
             'shared_bytes': result.metadata.shared, 'num_warps': result.metadata.num_warps}

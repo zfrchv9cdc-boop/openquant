@@ -41,6 +41,7 @@ def test_offline_sm120_compiler_generates_real_binaries(tmp_path):
     assert report['status'] == 'offline_cuda_compilation_not_gpu_execution'
     assert len(report['cases']) == 4
     assert all(case['cubin_bytes'] > 0 and case['ptx_bytes'] > 0 for case in report['cases'])
+    assert all(case['ptx_declared_target'].startswith('sm_120') for case in report['cases'])
 
 
 @pytest.mark.parametrize('ids,packed,scales,dim,group', [
