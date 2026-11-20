@@ -39,9 +39,10 @@ def test_offline_sm120_compiler_generates_real_binaries(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(output.read_text(encoding='utf-8'))
     assert report['status'] == 'offline_cuda_compilation_not_gpu_execution'
-    assert len(report['cases']) == 4
+    assert len(report['cases']) == 5
     assert all(case['cubin_bytes'] > 0 and case['ptx_bytes'] > 0 for case in report['cases'])
     assert all(case['ptx_declared_target'].startswith('sm_120') for case in report['cases'])
+    assert {case['output_type'] for case in report['cases']} == {'fp16', 'fp32'}
 
 
 @pytest.mark.parametrize('ids,packed,scales,dim,group', [
@@ -53,6 +54,12 @@ def test_offline_sm120_compiler_generates_real_binaries(tmp_path):
 def test_rejects_bad_or_non_cuda_inputs(ids, packed, scales, dim, group):
     with pytest.raises(ValueError):
         fused_packed_embedding(ids, packed, scales, dim, group)
+
+
+def test_rejects_unsupported_output_dtype_before_device_work():
+    with pytest.raises(ValueError, match='output_dtype'):
+        fused_packed_embedding(torch.tensor([0]), torch.zeros((2, 2), dtype=torch.uint8),
+                               torch.ones((2, 1)), 4, 4, output_dtype=torch.float64)
 
 
 def test_experimental_adapter_preserves_weights_and_uses_trusted_mode(monkeypatch):
@@ -118,8 +125,10 @@ def test_cuda_matches_reference_and_rejects_invalid(dimension, group):
     ids = torch.tensor([[4, 0, 2], [1, 2, 1]], device='cuda', dtype=torch.int64)
     expected = dequantize_int4_groupwise(q)[ids.cpu().numpy()]
     for trusted in (False, True):
-        result = fused_packed_embedding(ids, packed, scales, dimension, group, trusted_indices=trusted)
-        np.testing.assert_array_equal(result.cpu().numpy(), expected)
+        for dtype in (torch.float32, torch.float16):
+            result = fused_packed_embedding(ids, packed, scales, dimension, group,
+                                            trusted_indices=trusted, output_dtype=dtype)
+            np.testing.assert_array_equal(result.cpu().numpy(), expected.astype(result.cpu().numpy().dtype))
     invalid = torch.tensor([-1, 5], device='cuda')
     with pytest.raises(ValueError, match='out of range'):
         fused_packed_embedding(invalid, packed, scales, dimension, group)
@@ -129,7 +138,8 @@ def test_cuda_matches_reference_and_rejects_invalid(dimension, group):
 
 @pytest.mark.skipif(os.environ.get('OPENQUANT_RUN_GPU_RESEARCH') != '1',
                     reason='GPU research tests require explicit opt-in and an idle GPU')
-def test_cuda_graph_replays_changed_tokens_and_memory_stabilizes():
+@pytest.mark.parametrize('output_dtype', [torch.float16, torch.float32])
+def test_cuda_graph_replays_changed_tokens_and_memory_stabilizes(output_dtype):
     from research_bnb_interleaved import check_idle_gpu
     check_idle_gpu(20)
     if not torch.cuda.is_available():
@@ -139,19 +149,19 @@ def test_cuda_graph_replays_changed_tokens_and_memory_stabilizes():
     scales = torch.from_numpy(q.scales.copy()).cuda()
     ids = torch.tensor([0, 1, 2], dtype=torch.int64, device='cuda')
     for _ in range(3):
-        fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True)
+        fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True, output_dtype=output_dtype)
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        result = fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True)
+        result = fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True, output_dtype=output_dtype)
     ids.copy_(torch.tensor([3, 2, 1], device='cuda'))
     graph.replay()
     torch.cuda.synchronize()
-    np.testing.assert_array_equal(result.cpu().numpy(), dequantize_int4_groupwise(q)[[3, 2, 1]])
+    np.testing.assert_array_equal(result.cpu().numpy(), dequantize_int4_groupwise(q)[[3, 2, 1]].astype(result.cpu().numpy().dtype))
     torch.cuda.synchronize()
     before = torch.cuda.memory_allocated()
     for _ in range(20):
-        temporary = fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True)
+        temporary = fused_packed_embedding(ids, packed, scales, 16, 8, trusted_indices=True, output_dtype=output_dtype)
         del temporary
     torch.cuda.synchronize()
     assert torch.cuda.memory_allocated() == before

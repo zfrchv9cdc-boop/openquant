@@ -31,11 +31,12 @@ def _packed_embedding_kernel(IDS, PACKED, SCALES, OUTPUT,
     tl.store(OUTPUT + offset, value, mask=inside)
 
 
-def fused_packed_embedding(ids, packed, scales, dimension, group_size, *, trusted_indices=False):
+def fused_packed_embedding(ids, packed, scales, dimension, group_size, *, trusted_indices=False,
+                           output_dtype=torch.float32):
     """Decode packed rows on CUDA; invalid trusted indices produce NaN rows.
 
     `packed` and `scales` must follow PackedInt4Embedding's layout and reside on
-    the same CUDA device as integer IDs. Returns float32 on that device.
+    the same CUDA device as integer IDs. Returns FP32 or FP16 on that device.
     `trusted_indices=False` validates the value range by synchronizing the GPU.
     """
     if not isinstance(ids, torch.Tensor) or ids.dtype not in (torch.int32, torch.int64):
@@ -52,6 +53,8 @@ def fused_packed_embedding(ids, packed, scales, dimension, group_size, *, truste
         raise ValueError('invalid dimension or group size')
     if not isinstance(trusted_indices, bool):
         raise ValueError('trusted_indices must be boolean')
+    if output_dtype not in (torch.float16, torch.float32):
+        raise ValueError('output_dtype must be torch.float16 or torch.float32')
     if not ids.is_cuda or not packed.is_cuda or not scales.is_cuda:
         raise ValueError('ids, packed and scales must be CUDA tensors')
     if ids.device != packed.device or ids.device != scales.device:
@@ -65,7 +68,7 @@ def fused_packed_embedding(ids, packed, scales, dimension, group_size, *, truste
     if ids.numel() and not trusted_indices:
         if int(ids.min().item()) < 0 or int(ids.max().item()) >= vocab:
             raise ValueError('embedding index out of range')
-    output = torch.empty((*ids.shape, dimension), device=ids.device, dtype=torch.float32)
+    output = torch.empty((*ids.shape, dimension), device=ids.device, dtype=output_dtype)
     if ids.numel():
         flat = ids.contiguous().reshape(-1)
         total = flat.numel() * dimension

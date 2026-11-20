@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import torch
 from openquant.inference_v07 import PackedInt4Embedding, PackedInt4Linear
+from openquant.research_fused_embedding import fused_packed_embedding
 
 
 class HalfOutputPackedEmbedding(torch.nn.Module):
@@ -24,6 +25,44 @@ class HalfOutputPackedEmbedding(torch.nn.Module):
 
     def forward(self, ids):
         return self.base(ids).to(torch.float16)
+
+
+class FusedHalfPackedEmbedding(torch.nn.Module):
+    """Experimental FP16-output fused lookup with explicit index trust choice."""
+    def __init__(self, base, *, trusted_indices=False):
+        super().__init__()
+        if not isinstance(base, PackedInt4Embedding):
+            raise TypeError('expected PackedInt4Embedding')
+        if not isinstance(trusted_indices, bool):
+            raise ValueError('trusted_indices must be boolean')
+        self.base = base
+        self.trusted_indices = trusted_indices
+        self.num_embeddings = base.num_embeddings
+        self.embedding_dim = base.embedding_dim
+        self.padding_idx = base.padding_idx
+
+    def forward(self, ids):
+        return fused_packed_embedding(ids, self.base.packed, self.base.scales,
+                                      self.base.embedding_dim, self.base.group_size,
+                                      trusted_indices=self.trusted_indices, output_dtype=torch.float16)
+
+
+def fuse_half_embeddings(model, *, trusted_indices=False):
+    """Switch half-backbone embeddings to the experimental fused CUDA path."""
+    if not isinstance(model, torch.nn.Module) or not isinstance(trusted_indices, bool):
+        raise ValueError('expected a model and boolean trusted_indices')
+    paths = [name for name, module in model.named_modules() if isinstance(module, HalfOutputPackedEmbedding)]
+    if not paths or any(not name for name in paths):
+        raise ValueError('model needs named half-output packed embeddings')
+    replacements = []
+    for path in paths:
+        parent_path, _, attr = path.rpartition('.')
+        parent = model.get_submodule(parent_path) if parent_path else model
+        original = getattr(parent, attr)
+        replacements.append((parent, attr, FusedHalfPackedEmbedding(original.base, trusted_indices=trusted_indices)))
+    for parent, attr, replacement in replacements:
+        setattr(parent, attr, replacement)
+    return paths
 
 
 def half_backbone_copy(model):

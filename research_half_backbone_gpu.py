@@ -1,5 +1,6 @@
 """GPU research screen for FP16 backbone using an actual packed checkpoint."""
 import argparse
+from copy import deepcopy
 import json
 import math
 from pathlib import Path
@@ -11,7 +12,7 @@ from datasets import load_dataset
 from transformers import AutoTokenizer
 
 from openquant.inference_v07 import MODEL_ID, encode_sentences, load_fp32_reference, load_packed_model
-from openquant.research_half_backbone import half_backbone_copy
+from openquant.research_half_backbone import half_backbone_copy, fuse_half_embeddings
 from research_bnb_baseline import STSB_REVISION, component_correlation_deltas, pair_scores, paired_metrics, sentence_components, tokenize_batches
 from research_bnb_full_encoder import encode_batches, sha256_file, validate_openquant_manifest
 from research_bnb_interleaved import check_idle_gpu, check_no_known_game
@@ -23,7 +24,8 @@ from research_packed_plan import tensor_bytes
 
 def half_screen(rows, quality_delta, protocol):
     """Combine the fixed graph screen and paired task noninferiority screen."""
-    expected = {'pairs': 256, 'seed': 171, 'batch': 8, 'max_length': 64, 'draws': 2000, 'repeats': 40}
+    expected = {'pairs': 256, 'seed': 171, 'batch': 8, 'max_length': 64, 'draws': 2000,
+                'repeats': 40, 'include_fused_embedding': False}
     if protocol != expected:
         return {'status': 'inconclusive', 'reason': 'run differs from the frozen protocol'}
     mapped = []
@@ -67,6 +69,8 @@ def main():
     parser.add_argument('--draws', type=int, default=2000)
     parser.add_argument('--repeats', type=int, default=40)
     parser.add_argument('--min-free-mb', type=int, default=2048)
+    parser.add_argument('--include-fused-embedding', action='store_true',
+                        help='add experimental fused FP16 embedding path; frozen screen becomes inconclusive')
     args = parser.parse_args()
     output = Path(args.output)
     if output.exists():
@@ -94,19 +98,38 @@ def main():
     if counts != {'linear': 37, 'embedding': 2}:
         raise ValueError('unexpected packed checkpoint inventory')
     candidate, conversion = half_backbone_copy(original)
+    fused_candidate = None
+    fused_paths = []
+    if args.include_fused_embedding:
+        vocabulary = candidate.embeddings.word_embeddings.num_embeddings
+        position_count = candidate.embeddings.position_embeddings.num_embeddings
+        for batch in batches:
+            word_ids = batch['input_ids']
+            if (word_ids.min().item() < 0 or word_ids.max().item() >= vocabulary
+                    or word_ids.shape[1] > position_count):
+                raise ValueError('token or generated position IDs are outside embedding bounds')
+        fused_candidate = deepcopy(candidate)
+        fused_paths = fuse_half_embeddings(fused_candidate, trusted_indices=True)
+        if set(fused_paths) != {'embeddings.word_embeddings', 'embeddings.position_embeddings'}:
+            raise ValueError('unexpected fused-embedding coverage')
     fp32 = load_fp32_reference(source)
     fp16 = load_fp32_reference(source).half()
     models = {'fp32': fp32.cuda().eval(), 'fp16': fp16.cuda().eval(),
               'openquant': original.cuda().eval(), 'half_backbone': candidate.cuda().eval()}
+    if fused_candidate is not None:
+        models['half_fused_embedding'] = fused_candidate.cuda().eval()
     storage = {name: tensor_bytes(model) for name, model in models.items()}
     outputs = {}
     for name, model in models.items():
         check_no_known_game()
         outputs[name] = encode_batches(model, batches)
+    if fused_candidate is not None:
+        torch.testing.assert_close(outputs['half_fused_embedding'], outputs['half_backbone'], rtol=1e-5, atol=1e-6)
     labels = [float(row['score']) for row in rows]
+    quality_names = ['fp16', 'openquant', 'half_backbone'] + (['half_fused_embedding'] if fused_candidate is not None else [])
     quality = {name: {key.replace('_vs_fp16', '_vs_fp32'): value for key, value in
                       paired_metrics(labels, outputs['fp32'], outputs[name], seed=args.seed, draws=args.draws).items()}
-               for name in ('fp16', 'openquant', 'half_backbone')}
+               for name in quality_names}
     quality_delta = component_correlation_deltas(labels, pair_scores(outputs['openquant']),
         pair_scores(outputs['half_backbone']), sentence_components(rows), seed=args.seed, draws=args.draws)
     results = []
@@ -115,6 +138,10 @@ def main():
     for number, (batch, sequence) in enumerate(shapes):
         check_no_known_game()
         tokens = tokenize_shape(tokenizer, texts, batch, sequence, 'cuda')
+        if fused_candidate is not None:
+            word_ids = tokens['input_ids']
+            if word_ids.min().item() < 0 or word_ids.max().item() >= vocabulary or sequence > position_count:
+                raise ValueError('timed token or position IDs are outside embedding bounds')
         selected = {name: model for name, model in models.items() if name != 'fp32'}
         operations = {name: (lambda model=model: encode_sentences(model, tokens))
                       for name, model in selected.items()}
@@ -122,23 +149,25 @@ def main():
         captures = {name: capture_graph(model, tokens, args.min_free_mb * 1024 * 1024)
                     for name, model in selected.items()}
         graphs = graph_measure_interleaved(captures, args.repeats, args.seed + number)
+        comparison_names = ['half_backbone', 'fp16'] + (['half_fused_embedding'] if fused_candidate is not None else [])
         graph_delta = {name: paired_delta_stats(graphs['openquant']['samples_ms'], graphs[name]['samples_ms'], args.seed + number)
-                       for name in ('half_backbone', 'fp16')
+                       for name in comparison_names
                        if graphs['openquant'].get('status') == 'captured' and graphs[name].get('status') == 'captured'}
         results.append({'shape': [batch, sequence],
             'eager': {name: {'median_ms': statistics.median(values),
                               'median_bootstrap_95pct_ms': median_interval(values, args.seed + number),
                               'samples_ms': values} for name, values in eager.items()},
             'eager_delta_vs_openquant': {name: paired_delta_stats(eager['openquant'], eager[name], args.seed + number)
-                                         for name in ('half_backbone', 'fp16')},
+                                         for name in comparison_names},
             'cuda_graph': graphs, 'graph_delta_vs_openquant': graph_delta})
         del captures
         print('completed shape', batch, sequence, flush=True)
     check_no_known_game()
-    protocol = {name: getattr(args, name) for name in ('pairs', 'seed', 'batch', 'max_length', 'draws', 'repeats')}
+    protocol = {name: getattr(args, name) for name in ('pairs', 'seed', 'batch', 'max_length', 'draws', 'repeats', 'include_fused_embedding')}
     report = {'status': 'experimental_half_backbone_cuda', 'model': MODEL_ID,
               'source_sha256': source_sha, 'archive_sha256': sha256_file(archive),
-              'inventory': inventory, 'conversion': conversion, 'gpu': torch.cuda.get_device_name(),
+              'inventory': inventory, 'conversion': conversion, 'fused_embedding_paths': fused_paths,
+              'gpu': torch.cuda.get_device_name(),
               'torch': torch.__version__, 'dataset_revision': STSB_REVISION, 'dataset_fingerprint': dataset._fingerprint,
               'sample_indices': ids, 'pairs': args.pairs, 'batch': args.batch, 'max_length': args.max_length,
               'seed': args.seed, 'preflight_utilization_percent': utilization, 'model_tensor_bytes': storage,

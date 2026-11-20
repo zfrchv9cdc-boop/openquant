@@ -7,10 +7,11 @@ import re
 from pathlib import Path
 
 CASES = (
-    {'dimension': 384, 'group_size': 32, 'vocab': 30522, 'id_type': 'i64'},
-    {'dimension': 384, 'group_size': 32, 'vocab': 512, 'id_type': 'i64'},
-    {'dimension': 7, 'group_size': 4, 'vocab': 5, 'id_type': 'i32'},
-    {'dimension': 17, 'group_size': 8, 'vocab': 5, 'id_type': 'i64'},
+    {'dimension': 384, 'group_size': 32, 'vocab': 30522, 'id_type': 'i64', 'output_type': 'fp32'},
+    {'dimension': 384, 'group_size': 32, 'vocab': 30522, 'id_type': 'i64', 'output_type': 'fp16'},
+    {'dimension': 384, 'group_size': 32, 'vocab': 512, 'id_type': 'i64', 'output_type': 'fp32'},
+    {'dimension': 7, 'group_size': 4, 'vocab': 5, 'id_type': 'i32', 'output_type': 'fp32'},
+    {'dimension': 17, 'group_size': 8, 'vocab': 5, 'id_type': 'i64', 'output_type': 'fp32'},
 )
 
 
@@ -20,12 +21,13 @@ def compile_case(case):
     from triton.compiler import ASTSource
     from openquant.research_fused_embedding import _packed_embedding_kernel
 
-    dim, group, vocab, dtype = (case[key] for key in ('dimension', 'group_size', 'vocab', 'id_type'))
+    dim, group, vocab, dtype, out_type = (case[key] for key in ('dimension', 'group_size', 'vocab', 'id_type', 'output_type'))
     if (not all(isinstance(value, int) and not isinstance(value, bool) and value > 0
-                for value in (dim, group, vocab)) or group < 2 or group % 2 or dtype not in ('i32', 'i64')):
+                for value in (dim, group, vocab)) or group < 2 or group % 2
+            or dtype not in ('i32', 'i64') or out_type not in ('fp16', 'fp32')):
         raise ValueError('invalid compile case')
     padded = triton.cdiv(dim, group) * group
-    signature = {'IDS': '*' + dtype, 'PACKED': '*u8', 'SCALES': '*fp32', 'OUTPUT': '*fp32',
+    signature = {'IDS': '*' + dtype, 'PACKED': '*u8', 'SCALES': '*fp32', 'OUTPUT': '*' + out_type,
                  'COUNT': 'i32', **{name: 'constexpr' for name in ('DIM', 'PADDED', 'VOCAB', 'GROUP', 'BLOCK')}}
     constants = {'DIM': dim, 'PADDED': padded, 'VOCAB': vocab, 'GROUP': group, 'BLOCK': 256}
     source = ASTSource(_packed_embedding_kernel, signature, constexprs=constants)

@@ -7,7 +7,9 @@ import numpy as np
 import torch
 from openquant.groupwise import quantize_int4_groupwise
 from openquant.inference_v07 import PackedInt4Embedding, PackedInt4Linear
-from openquant.research_half_backbone import HalfOutputPackedEmbedding, half_backbone_copy
+import openquant.research_half_backbone as half_module
+from openquant.research_half_backbone import (FusedHalfPackedEmbedding, HalfOutputPackedEmbedding,
+                                              fuse_half_embeddings, half_backbone_copy)
 from research_half_backbone_cpu import CpuEmulatedInt4Linear
 from research_half_backbone_gpu import half_screen
 
@@ -50,6 +52,27 @@ def test_rejects_unpacked_or_non_fp32_scales():
         half_backbone_copy(model)
 
 
+def test_fused_half_embedding_is_independently_switchable(monkeypatch):
+    candidate, _ = half_backbone_copy(tiny_model())
+    original = candidate.embed
+    ids = torch.tensor([[1, 0]])
+    expected = original(ids)
+    seen = {}
+
+    def fake_decode(indices, packed, scales, dimension, group, *, trusted_indices, output_dtype):
+        seen.update(packed=packed, scales=scales, trust=trusted_indices, dtype=output_dtype)
+        return original.base(indices).to(output_dtype)
+
+    monkeypatch.setattr(half_module, 'fused_packed_embedding', fake_decode)
+    assert fuse_half_embeddings(candidate, trusted_indices=True) == ['embed']
+    assert isinstance(candidate.embed, FusedHalfPackedEmbedding)
+    torch.testing.assert_close(candidate.embed(ids), expected, rtol=0, atol=0)
+    assert seen['packed'] is original.base.packed and seen['scales'] is original.base.scales
+    assert seen['trust'] is True and seen['dtype'] == torch.float16
+    with pytest.raises(ValueError):
+        fuse_half_embeddings(candidate, trusted_indices='yes')
+
+
 @pytest.mark.parametrize('dtype', [torch.float32, torch.float16])
 def test_emulated_linear_uses_fp16_operands_and_preserves_output_dtype(dtype):
     model = tiny_model()
@@ -64,10 +87,12 @@ def test_emulated_linear_uses_fp16_operands_and_preserves_output_dtype(dtype):
 
 
 def test_gpu_screen_cannot_pass_without_full_frozen_evidence():
-    protocol = {'pairs': 256, 'seed': 171, 'batch': 8, 'max_length': 64, 'draws': 2000, 'repeats': 40}
+    protocol = {'pairs': 256, 'seed': 171, 'batch': 8, 'max_length': 64, 'draws': 2000,
+                'repeats': 40, 'include_fused_embedding': False}
     quality = {'spearman_delta_component_bootstrap_95pct': [-.005, .003]}
     assert half_screen([], quality, protocol)['status'] == 'inconclusive'
     assert half_screen([], quality, {**protocol, 'pairs': 3})['status'] == 'inconclusive'
+    assert half_screen([], quality, {**protocol, 'include_fused_embedding': True})['status'] == 'inconclusive'
     assert half_screen([], {'spearman_delta_component_bootstrap_95pct': [float('nan'), 0.]}, protocol)['status'] == 'inconclusive'
 
     def row(shape, ratio, upper):

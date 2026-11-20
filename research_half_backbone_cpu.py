@@ -17,7 +17,7 @@ from transformers import AutoTokenizer
 from openquant.groupwise import Groupwise4, dequantize_int4_groupwise
 from openquant.inference_v07 import MODEL_ID, PackedInt4Linear, encode_sentences, load_fp32_reference, load_packed_model
 from openquant.research_half_backbone import half_backbone_copy
-from research_bnb_baseline import STSB_REVISION, component_correlation_deltas, pair_scores, paired_metrics, sentence_components, tokenize_batches
+from research_bnb_baseline import STSB_REVISION, SICKR_REVISION, component_correlation_deltas, pair_scores, paired_metrics, sentence_components, tokenize_batches
 from research_bnb_full_encoder import sha256_file, validate_openquant_manifest
 
 
@@ -68,6 +68,7 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--source', default='models/minilm/model.safetensors')
     parser.add_argument('--archive', default='models/minilm/minilm_int4_g32.safetensors')
+    parser.add_argument('--evaluation', choices=('stsb-validation', 'sickr-test'), default='stsb-validation')
     parser.add_argument('--pairs', type=int, default=64)
     parser.add_argument('--batch', type=int, default=8)
     parser.add_argument('--max-length', type=int, default=32)
@@ -84,7 +85,13 @@ def main():
     source_sha = sha256_file(source)
     manifest = json.loads(archive.with_suffix('.json').read_text(encoding='utf-8-sig'))
     inventory = validate_openquant_manifest(manifest, source_sha)
-    dataset = load_dataset('sentence-transformers/stsb', revision=STSB_REVISION, split='validation')
+    if args.evaluation == 'sickr-test':
+        dataset_name, dataset_revision, split = 'mteb/sickr-sts', SICKR_REVISION, 'test'
+    else:
+        dataset_name, dataset_revision, split = 'sentence-transformers/stsb', STSB_REVISION, 'validation'
+    dataset = load_dataset(dataset_name, revision=dataset_revision, split=split)
+    if args.pairs > len(dataset):
+        parser.error('requested pairs exceed dataset size')
     indices = sorted(random.Random(args.seed).sample(range(len(dataset)), args.pairs))
     rows = [dataset[i] for i in indices]
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=True)
@@ -110,8 +117,8 @@ def main():
                                            sentence_components(rows), seed=args.seed, draws=args.draws)
     report = {'status': 'exploratory_dense_cpu_emulation_not_cuda', 'model': MODEL_ID,
               'source_sha256': source_sha, 'archive_sha256': sha256_file(archive), 'inventory': inventory,
-              'conversion': conversion, 'dataset': 'sentence-transformers/stsb', 'split': 'validation',
-              'dataset_revision': STSB_REVISION, 'dataset_fingerprint': dataset._fingerprint,
+              'conversion': conversion, 'dataset': dataset_name, 'split': split,
+              'dataset_revision': dataset_revision, 'dataset_fingerprint': dataset._fingerprint,
               'sample_indices': indices, 'pairs': len(rows), 'batch': args.batch, 'max_length': args.max_length,
               'seed': args.seed, 'cpu_threads': torch.get_num_threads(), 'fp32_backbone_emulated': original_quality,
               'fp16_backbone_emulated': mixed_quality, 'fp16_minus_fp32_backbone_task_delta': change,
