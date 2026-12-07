@@ -106,6 +106,8 @@ def interleaved_text_request_measure(models, tokenizer, texts, length, repeats, 
     return {
         name: {
             'median_ms': statistics.median(values),
+            'derived_texts_per_second': len(texts) * 1000.0 / statistics.median(values),
+            'throughput_definition': 'batch size divided by median synchronous text-to-CPU-output request time; not concurrent saturation throughput',
             'median_bootstrap_95pct_ms': median_interval(values, seed),
             'samples_ms': values,
             'scope': 'tokenize text + host-to-device + encoder + synchronization + output-to-CPU',
