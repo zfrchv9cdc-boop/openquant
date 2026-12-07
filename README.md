@@ -106,3 +106,21 @@ SHA-256 checksum and validates basic metadata.
 
 The checksum is not a cryptographic signature.
 Only load checkpoints from trusted sources.
+
+## Experimental groupwise INT4 checkpoint packing
+
+The checkpoint packer can use an optional Rust and Rayon implementation for
+CPU weight packing. With `backend="auto"`, it selects Rust when the native
+library is installed and falls back to the existing NumPy implementation when
+it is not. Use `backend="numpy"` to force the reference implementation or
+`backend="rust"` to require Rust. The Rust backend preserves the same packed
+INT4 tensors; it does not change model inference execution.
+
+The checkpoint command-line tool defaults to `auto`; the Python
+`pack_checkpoint` API keeps its `numpy` default for compatibility.
+
+On the local MiniLM checkpoint, seven paired measurements found a 1.85x
+median speedup for full checkpoint packing (95% bootstrap interval 1.79x to
+2.24x) with byte-identical packed tensor data. This is a conversion-time
+result, not an inference-latency claim. The Rust backend is optional because
+its wheel includes a platform-specific library.

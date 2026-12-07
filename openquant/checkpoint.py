@@ -44,10 +44,10 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096, *,
         raise FileExistsError("Choose a new, unused output filename")
     if group_size < 2 or group_size % 2 or min_elements < 1:
         raise ValueError("Group size must be even >= 2; min_elements >= 1")
-    if backend not in ("numpy", "rust"):
-        raise ValueError("backend must be 'numpy' or 'rust'")
+    if backend not in ("numpy", "rust", "auto"):
+        raise ValueError("backend must be 'numpy', 'rust', or 'auto'")
     if backend == "numpy" and rust_library is not None:
-        raise ValueError("rust_library is only valid with backend='rust'")
+        raise ValueError("rust_library is only valid with backend='rust' or 'auto'")
     if keep_raw_names is None:
         keep_raw_names = set()
     elif isinstance(keep_raw_names, (str, bytes)) or not isinstance(
@@ -62,10 +62,16 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096, *,
 
     quantizer = quantize_int4_groupwise
     rust_quantizer = None
-    if backend == "rust":
+    if backend in ("rust", "auto"):
         from openquant.rust_groupwise import RustGroupwiseQuantizer
-        rust_quantizer = RustGroupwiseQuantizer(rust_library)
-        quantizer = rust_quantizer.quantize
+        try:
+            rust_quantizer = RustGroupwiseQuantizer(rust_library)
+        except FileNotFoundError:
+            if backend == "rust" or rust_library is not None:
+                raise
+        else:
+            quantizer = rust_quantizer.quantize
+    selected_backend = "rust" if rust_quantizer is not None else "numpy"
 
     tensors = load_file(str(source))
     eligible_names = {
@@ -124,7 +130,7 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096, *,
         "total_tensors": len(entries),
         "entries": entries,
     }
-    if backend == "rust":
+    if selected_backend == "rust":
         manifest["quantization_backend"] = "rust-rayon-abi-v1"
     if keep_raw_names:
         manifest["preserved_raw_names"] = sorted(keep_raw_names)
@@ -147,8 +153,9 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096, *,
         ),
         "packed_file": str(output),
     }
-    if backend == "rust":
-        result["quantization_backend"] = backend
+    if backend != "numpy":
+        result["quantization_backend"] = selected_backend
+    if selected_backend == "rust":
         result["rust_rayon_threads"] = rust_quantizer.rayon_thread_count
     if keep_raw_names:
         result["preserved_raw_weight_count"] = preserved_raw
@@ -205,9 +212,10 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--group-size", type=int, default=32)
     parser.add_argument("--min-elements", type=int, default=4096)
-    parser.add_argument("--backend", choices=("numpy", "rust"), default="numpy")
+    parser.add_argument("--backend", choices=("auto", "numpy", "rust"), default="auto",
+                        help="auto uses the optional Rust packer when installed; otherwise uses NumPy")
     parser.add_argument("--rust-library", default=None,
-                        help="optional Rust DLL/shared-library path for --backend rust")
+                        help="Rust DLL/shared-library path for --backend rust or auto")
     parser.add_argument("--keep-raw", action="append", default=[],
                         help="EXPERIMENTAL: keep this matrix raw; repeat for multiple tensors")
     args = parser.parse_args(argv)
