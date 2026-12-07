@@ -5,6 +5,7 @@ import random
 import pytest
 
 from research_pairwise_planner import load_measurements, plan
+from research_pairwise_validate import sample_indices
 
 
 def candidate(name, packed, dense, delta):
@@ -115,3 +116,13 @@ def test_measurement_loader_aligns_effects_and_rejects_mixed_samples(tmp_path):
         second["indices"] = [3, 6]
         (tmp_path / "c.json").write_text(json.dumps(second), encoding="utf-8")
         load_measurements(reports)
+
+
+def test_heldout_sample_selection_is_deterministic_and_subset_only():
+    eligible = list(range(10, 30))
+    chosen = sample_indices(eligible, 10, 55)
+    assert chosen == sample_indices(eligible, 10, 55)
+    assert chosen == sorted(chosen)
+    assert set(chosen) <= set(eligible)
+    with pytest.raises(ValueError):
+        sample_indices(eligible, 21, 55)

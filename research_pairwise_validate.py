@@ -6,6 +6,7 @@ modules. It measures task and teacher fidelity, not packed inference speed.
 import argparse
 import hashlib
 import json
+import random
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,16 @@ def equal_byte_swaps(rows, storage):
     return output
 
 
+def sample_indices(eligible, count, seed):
+    if (not isinstance(eligible, list) or not eligible
+            or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in eligible)
+            or len(set(eligible)) != len(eligible)):
+        raise ValueError("eligible indices must be a nonempty unique list of nonnegative integers")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 3 or count > len(eligible):
+        raise ValueError("pair count must be between three and the number of eligible rows")
+    return sorted(random.Random(seed).sample(eligible, count))
+
+
 def evaluate_config(model, names, replacements, rows, tokenizer, device, batch, max_length):
     from contextlib import ExitStack
     with ExitStack() as stack:
@@ -55,14 +66,18 @@ def main():
     parser.add_argument("--budget-bytes", required=True, type=int)
     parser.add_argument("--output", required=True)
     parser.add_argument("--source", default="models/minilm/model.safetensors")
-    parser.add_argument("--pairs", type=int, default=256)
+    parser.add_argument("--pairs", type=int, default=None,
+                        help="default: 256 for STS-B validation; all eligible rows for BIOSSES")
+    parser.add_argument("--evaluation-dataset", choices=("stsb-validation", "biosses-sts-test"),
+                        default="stsb-validation")
+    parser.add_argument("--biosses-audit", default="reports/research_biosses_sample_audit_20261120.json")
     parser.add_argument("--seed", type=int, default=441)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--max-length", type=int, default=64)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--draws", type=int, default=2000)
     args = parser.parse_args()
-    if args.pairs < 10 or args.batch < 1 or not 4 <= args.max_length <= 512 or args.draws < 1:
+    if (args.pairs is not None and args.pairs < 10) or args.batch < 1 or not 4 <= args.max_length <= 512 or args.draws < 1:
         parser.error("invalid pair count, batch size, maximum length, or bootstrap draws")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA unavailable")
@@ -73,14 +88,27 @@ def main():
     if identity[3] != "train":
         parser.error("calibration measurements must use the STS-B train split")
     calibration_ids = identity[5]
-    dataset = load_dataset("sentence-transformers/stsb", split="validation")
-    if args.pairs > len(dataset):
-        parser.error("requested validation pairs exceed the dataset split")
     train = load_dataset("sentence-transformers/stsb", split="train")
-    if dataset._fingerprint is None or train._fingerprint != identity[4]:
+    if train._fingerprint != identity[4]:
         raise ValueError("dataset fingerprint differs from calibration reports")
     calibration = [train[index] for index in calibration_ids]
-    indices, heldout = split_without_exact_sentence_overlap(calibration, dataset, args.pairs, args.seed)
+    audit_sha = None
+    if args.evaluation_dataset == "stsb-validation":
+        dataset = load_dataset("sentence-transformers/stsb", split="validation")
+        if args.pairs is not None and args.pairs > len(dataset):
+            parser.error("requested validation pairs exceed the dataset split")
+        count = args.pairs if args.pairs is not None else 256
+        indices, heldout = split_without_exact_sentence_overlap(calibration, dataset, count, args.seed)
+        evaluation_dataset_name, evaluation_split = "sentence-transformers/stsb", "validation"
+        evaluation_protocol = {"fingerprint": dataset._fingerprint}
+    else:
+        from research_heldout_biosses import load_heldout, validate_frozen_audit
+        dataset, eligible, evaluation_protocol = load_heldout()
+        audit_sha = validate_frozen_audit(args.biosses_audit, evaluation_protocol)
+        count = args.pairs if args.pairs is not None else len(eligible)
+        indices = sample_indices(eligible, count, args.seed)
+        heldout = [dataset[index] for index in indices]
+        evaluation_dataset_name, evaluation_split = "mteb/biosses-sts", "test"
     source = Path(args.source)
     source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     if source_sha != identity[1]:
@@ -137,19 +165,26 @@ def main():
             result["spearman_delta_vs_pairwise_planned_bootstrap_95pct"] = paired_spearman_delta_interval(
                 gold, fp32_scores, scores, args.seed, args.draws)
         results[label] = result
+    caveat = ("The actual pretrained MiniLM is evaluated on an exact-overlap-filtered held-out split, but all candidates run as dense FP32 Linear layers with dequantized weights. "
+          "This does not measure packed inference, deployed memory, latency, or an external quantizer. "
+          "STS-B validation has been explored in earlier work; this result is exploratory, not an untouched confirmatory test."
+          if args.evaluation_dataset == "stsb-validation" else
+          "The actual pretrained MiniLM is evaluated on the frozen 100-pair BIOSSES test audit, which excluded exact sentence overlap with STS-B train/validation/test and SICK-R test. "
+          "All candidates run as dense FP32 Linear layers with dequantized weights; packed inference, deployed memory, latency, and external quantizers are not measured. "
+          "Pair bootstrap treats related biomedical pairs as independent, so intervals are descriptive.")
     report = {"status": "heldout_dense_fp32_intervention_not_packed_runtime",
         "model": MODEL_ID, "checkpoint_sha256": source_sha,
         "dataset": "sentence-transformers/stsb", "calibration_split": "train",
-        "evaluation_split": "validation", "calibration_indices": calibration_ids,
-        "evaluation_fingerprint": dataset._fingerprint, "evaluation_indices": indices,
+        "evaluation_dataset": evaluation_dataset_name, "evaluation_split": evaluation_split,
+        "calibration_indices": calibration_ids,
+        "evaluation_fingerprint": dataset._fingerprint, "evaluation_protocol": evaluation_protocol,
+        "evaluation_audit_sha256": audit_sha, "evaluation_indices": indices,
         "seed": args.seed, "pairs": len(heldout), "batch": args.batch,
         "max_length": args.max_length, "group_size": identity[7], "device": args.device,
         "gpu": torch.cuda.get_device_name() if args.device == "cuda" else None,
         "budget_bytes": args.budget_bytes, "calibration_plan": chosen,
         "reference_spearman": quality(heldout, reference), "results": results,
-        "limitations": ("The actual pretrained MiniLM is evaluated on an exact-overlap-filtered held-out split, but all candidates run as dense FP32 Linear layers with dequantized weights. "
-          "This does not measure packed inference, deployed memory, latency, end-to-end Pareto quality, or an external quantizer. "
-          "STS-B validation has been explored in earlier work; the result is exploratory, not an untouched confirmatory test.")}
+        "limitations": caveat}
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2, allow_nan=False)
