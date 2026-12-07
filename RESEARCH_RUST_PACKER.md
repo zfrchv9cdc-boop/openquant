@@ -56,6 +56,19 @@ INT4 checkpoint. Because this is a single timing pair, treat it as an
 integration check, not an uncertainty-qualified conversion speed claim. It
 does not measure faster model inference.
 
+A repeated end-to-end rerun is now recorded in
+`research_results/rust_checkpoint_compare_minilm_repeated_20261208.json`.
+Seven alternating, warmed full conversions measured medians of 218.3 ms for
+NumPy and 114.6 ms for Rust. The median paired speedup was 1.85x, with a
+paired-bootstrap 95% interval of 1.79x to 2.24x. Each pair was checked for
+identical checkpoint tensors and manifest entries apart from the Rust backend
+marker. The Rust checkpoint also produced an exactly equal GPU embedding
+output to the existing INT4 checkpoint. This supports Rust for checkpoint
+conversion on this Windows environment; it does not show faster inference or a
+quality gain. The measured CPU packer alone remains faster (6.15x in the
+2026-12-08 repeated packer report), while loading, hashing, and writing reduce
+the end-to-end gain.
+
 A separate end-to-end checkpoint creation was measured once per backend:
 0.279 s with NumPy and 0.112 s with Rust (2.49x in this one run). The output
 tensor arrays and manifest entries matched; the Rust manifest adds a 48-byte
@@ -95,8 +108,8 @@ cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
 .venv\Scripts\python.exe -m openquant.checkpoint pack --input models\minilm\model.safetensors --output reports\minilm_rust_int4.safetensors --group-size 32 --min-elements 4096 --backend rust
 .venv\Scripts\python.exe research_rust_groupwise.py --output reports\research_rust_groupwise_minilm_new_run.json --group-size 32 --min-elements 4096 --repeats 9 --seed 20261210
 .venv\Scripts\python.exe research_rust_groupwise.py --output reports\research_rust_groupwise_minilm_fresh.json --group-size 32 --min-elements 4096 --repeats 15 --seed 20261213
-.venv\Scripts\python.exe research_rust_checkpoint_compare.py --output-dir reports\rust_checkpoint_compare_new_run --device cuda
-.venv\Scripts\python.exe -m pytest tests\test_checkpoint.py tests\test_research_rust_groupwise.py -q
+.venv\Scripts\python.exe research_rust_checkpoint_compare.py --output-dir reports\rust_checkpoint_compare_new_run --device cuda --repeats 7 --seed 20261209
+.venv\Scripts\python.exe -m pytest tests\test_checkpoint.py tests\test_research_rust_groupwise.py tests\test_research_rust_checkpoint_compare.py -q
 .venv\Scripts\python.exe -m pytest -q
 ```
 

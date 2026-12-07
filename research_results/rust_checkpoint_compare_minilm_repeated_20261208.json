@@ -1,0 +1,70 @@
+{
+  "status": "experimental_paired_rust_checkpoint_benchmark",
+  "source_sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+  "reference_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "numpy_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "rust_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "numpy_manifest_sha256": "9b7e5d81298ad933659dad6f941c4207e5811d0f3c5c86a966218afa2c39259e",
+  "rust_manifest_sha256": "bdef569dd580119dfcec947775352462a632611ff60d8548622a83eff06f4644",
+  "numpy_archive_and_manifest_bytes": 14339175,
+  "rust_archive_and_manifest_bytes": 14339223,
+  "full_checkpoint_pack_wall_seconds": {
+    "numpy": [
+      0.2005232999999862,
+      0.20272430000113673,
+      0.22218659999998636,
+      0.2182532999995601,
+      0.20641489999979967,
+      0.2564581000006001,
+      0.28461090000018885
+    ],
+    "rust": [
+      0.11159980000047653,
+      0.11308739999913087,
+      0.11317799999960698,
+      0.11817449999944074,
+      0.11543640000127198,
+      0.11460420000003069,
+      0.12411360000078275
+    ]
+  },
+  "paired_speedups_numpy_over_rust": [
+    1.796806983517264,
+    1.792633838983784,
+    1.9631606849454657,
+    1.846873056375047,
+    1.788126622083894,
+    2.237772263150316,
+    2.2931483737349807
+  ],
+  "median_paired_speedup": 1.846873056375047,
+  "median_numpy_seconds": 0.2182532999995601,
+  "median_rust_seconds": 0.11460420000003069,
+  "paired_speedup_median_bootstrap_95pct": [
+    1.792633838983784,
+    2.237772263150316
+  ],
+  "paired_bootstrap_seed": 20261210,
+  "paired_bootstrap_draws": 20000,
+  "backend_order": "alternated_numpy_first_then_rust_first",
+  "warmup_passes_per_backend": 1,
+  "warmup_output_bytes_with_manifest": {
+    "numpy": 14339175,
+    "rust": 14339223
+  },
+  "quantized_tensors": 39,
+  "rust_rayon_threads": 16,
+  "tensor_and_manifest_equivalence_except_backend_marker": true,
+  "loader_inventory": {
+    "linear": 37,
+    "embedding": 2
+  },
+  "device": "cuda",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "torch": "2.14.1+cu130",
+  "python": "3.12.10",
+  "gpu_embedding_exact_match_to_existing_openquant_checkpoint": true,
+  "gpu_output_max_abs_difference": 0.0,
+  "quality_metric": "Not rerun: the packed tensors are byte-identical to the NumPy checkpoint.",
+  "limitations": "The conversion benchmark includes source loading, hashing, quantization, and checkpoint writes, but does not measure model inference speed or prove a quality improvement. Exact tensor parity means the converted weights preserve the existing INT4 output behavior. The Rust backend remains optional because the native library must be built and distributed separately."
+}
