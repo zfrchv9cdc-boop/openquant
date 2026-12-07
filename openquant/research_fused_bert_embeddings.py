@@ -226,6 +226,12 @@ class ResearchFusedBertEmbeddings(torch.nn.Module):
             return base(input_ids=input_ids, token_type_ids=token_type_ids,
                         position_ids=position_ids, inputs_embeds=inputs_embeds,
                         past_key_values_length=past_key_values_length)
+        if (not input_ids.is_cuda
+                or (torch.cuda.is_current_stream_capturing() and not self.trusted_indices)):
+            self.last_dispatch = 'fallback'
+            return base(input_ids=input_ids, token_type_ids=token_type_ids,
+                        position_ids=position_ids, inputs_embeds=inputs_embeds,
+                        past_key_values_length=past_key_values_length)
         if (isinstance(past_key_values_length, bool) or not isinstance(past_key_values_length, int)
                 or past_key_values_length < 0):
             raise ValueError('past_key_values_length must be a nonnegative integer')

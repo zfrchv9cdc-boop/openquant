@@ -252,8 +252,20 @@ def load_fp32_reference(source):
     return model.eval()
 
 
-def load_packed_model(archive):
-    """Load OpenQuant weights without full-matrix dequantization."""
+def load_packed_model(archive, *, fuse_embeddings=False, trusted_indices=False):
+    """Load OpenQuant weights without full-matrix dequantization.
+
+    ``fuse_embeddings=True`` opts into the experimental packed BERT embedding
+    and LayerNorm kernel. The default loader behavior is unchanged. With
+    ``trusted_indices=False``, eager CUDA calls validate indices and CUDA Graph
+    capture falls back to the safe PyTorch embedding path. Set
+    ``trusted_indices=True`` only after validating caller-provided IDs before
+    graph capture and replay.
+    """
+    if not isinstance(fuse_embeddings, bool) or not isinstance(trusted_indices, bool):
+        raise ValueError("fuse_embeddings and trusted_indices must be booleans")
+    if trusted_indices and not fuse_embeddings:
+        raise ValueError("trusted_indices=True requires fuse_embeddings=True")
     archive = Path(archive)
     manifest_path = archive.with_suffix(".json")
 
@@ -372,6 +384,13 @@ def load_packed_model(archive):
             )
 
         setattr(parent, attr, replacement)
+
+    if fuse_embeddings:
+        if counts["embedding"] != 2 or not hasattr(model, "embeddings"):
+            raise ValueError("fused BERT embeddings require packed word and position tables")
+        from openquant.research_fused_bert_embeddings import ResearchFusedBertEmbeddings
+        model.embeddings = ResearchFusedBertEmbeddings(
+            model.embeddings, trusted_indices=trusted_indices)
 
     return model.eval(), counts
 

@@ -19,8 +19,15 @@ The wrapper falls back to Hugging Face's original embedding module for training,
 `inputs_embeds`, missing `input_ids`, and non-absolute position modes. A caller
 must validate IDs before enabling trusted-index mode for CUDA Graph capture.
 Invalid IDs are masked against out-of-bounds reads and yield NaNs. The research
-adapter is not connected to the production checkpoint loader or public API.
-Checkpoint bytes and the compressed representation are unchanged.
+adapter is available through an explicit opt-in on the existing loader:
+`load_packed_model(archive, fuse_embeddings=True)`. The default loader path and
+checkpoint bytes remain unchanged. With the default `trusted_indices=False`,
+eager CUDA calls validate index ranges and graph capture falls back to the
+ordinary embedding path. The faster graph-replay measurements below use
+`trusted_indices=True` only after the benchmark validates its input IDs. The
+safe default loader path has correctness coverage, but its extra per-call index
+validation has not yet been performance-characterized; do not apply the trusted
+path timings to that mode.
 
 ## Prior art and novelty boundary
 
@@ -163,8 +170,10 @@ storage, and graph replay checks.
 
 The three L3 benchmark runs executed on the RTX 5060 Ti and asserted the fused
 stage output, sentence-vector finiteness, and changed-token CUDA Graph replay.
-The full repository suite on this source revision reported 424 passed and 10
-skipped; the skipped tests retain their existing opt-in/platform conditions.
+The fused-loader GPU opt-in test passed 3/3 cases, including both graph modes
+and invalid-ID handling. The full repository suite on this source revision
+reported 426 passed and 11 skipped; the skipped tests retain their existing
+opt-in/platform conditions.
 
 ## Decision
 
@@ -174,9 +183,10 @@ same tensor storage, task scores within the predeclared non-inferiority interval
 and lower latency. It does not meet the 30% ambition, does not beat the faster
 but larger FP16/FP32 references on latency, and does not establish novelty.
 Both checkpoints share the BERT architecture, and no installable third-party
-low-bit embedding runtime was available for a fair comparison. Keep this
-experimental until it is safely exposed through an opt-in loader path and
-evaluated on another architecture family.
+low-bit embedding runtime was available for a fair comparison. The fused path
+is now reachable through an experimental loader option, but stays opt-in until
+both safe and trusted-index timings are characterized and another architecture
+family is tested.
 
 ## Reproduce on Windows CMD
 
@@ -205,6 +215,7 @@ cd /d C:\Users\ahaya\OpenQuant
 .venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset stsb-validation --output reports\l3_stsb_seed09.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 20261209
 .venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset sickr-test --output reports\l3_sickr_seed10.json --repeats 40 --text-repeats 25 --quality-batch 64 --quality-draws 1000 --seed 20261210
 .venv\Scripts\python.exe -m pytest tests\test_research_fused_bert_cross_model.py tests\test_research_fused_bert_embeddings.py -q
+cmd /c "cd /d C:\Users\ahaya\OpenQuant&&set OPENQUANT_RUN_GPU_RESEARCH=1&&.venv\Scripts\python.exe -m pytest tests\test_fused_packed_loader.py -q"
 .venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -225,8 +236,8 @@ To stage only the cross-model validation package, use these reviewed paths:
 
 ```cmd
 cd /d C:\Users\ahaya\OpenQuant
-git add research_fused_bert_cross_model.py tests\test_research_fused_bert_cross_model.py RESEARCH_FUSED_BERT_EMBEDDINGS.md research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261208.json research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261209.json research_results\fused_bert_embeddings_minilm_l3_sickr_test_seed20261210.json
+git add openquant\inference_v07.py openquant\research_fused_bert_embeddings.py research_fused_bert_cross_model.py tests\test_fused_packed_loader.py tests\test_research_fused_bert_cross_model.py RESEARCH_FUSED_BERT_EMBEDDINGS.md research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261208.json research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261209.json research_results\fused_bert_embeddings_minilm_l3_sickr_test_seed20261210.json
 git diff --cached --check
-git commit -m "Validate fused embeddings on MiniLM L3"
+git commit -m "Add opt-in fused embedding loader path"
 git push origin development/v0.7
 ```
