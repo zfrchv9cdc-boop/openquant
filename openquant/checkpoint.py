@@ -24,7 +24,8 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def pack_checkpoint(source, output, group_size=32, min_elements=4096):
+def pack_checkpoint(source, output, group_size=32, min_elements=4096, *,
+                    backend="numpy", rust_library=None):
     source = Path(source).resolve()
     output = Path(output).resolve()
     manifest_path = output.with_suffix(".json")
@@ -37,6 +38,17 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096):
         raise FileExistsError("Choose a new, unused output filename")
     if group_size < 2 or group_size % 2 or min_elements < 1:
         raise ValueError("Group size must be even >= 2; min_elements >= 1")
+    if backend not in ("numpy", "rust"):
+        raise ValueError("backend must be 'numpy' or 'rust'")
+    if backend == "numpy" and rust_library is not None:
+        raise ValueError("rust_library is only valid with backend='rust'")
+
+    quantizer = quantize_int4_groupwise
+    rust_quantizer = None
+    if backend == "rust":
+        from openquant.rust_groupwise import RustGroupwiseQuantizer
+        rust_quantizer = RustGroupwiseQuantizer(rust_library)
+        quantizer = rust_quantizer.quantize
 
     tensors = load_file(str(source))
     encoded = {}
@@ -53,7 +65,7 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096):
         entry = {"name": name, "key": key, "dtype": str(array.dtype)}
 
         if eligible:
-            q = quantize_int4_groupwise(array, group_size)
+            q = quantizer(array, group_size)
             encoded[key + ".data"] = np.ascontiguousarray(q.data)
             encoded[key + ".scales"] = np.ascontiguousarray(q.scales)
             entry.update({
@@ -77,6 +89,8 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096):
         "total_tensors": len(entries),
         "entries": entries,
     }
+    if backend == "rust":
+        manifest["quantization_backend"] = "rust-rayon-abi-v1"
 
     output.parent.mkdir(parents=True, exist_ok=True)
     save_file(encoded, str(output))
@@ -86,7 +100,7 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096):
     )
 
     stored_bytes = output.stat().st_size + manifest_path.stat().st_size
-    return {
+    result = {
         "quantized_tensors": quantized,
         "total_tensors": len(entries),
         "original_bytes": source.stat().st_size,
@@ -96,6 +110,10 @@ def pack_checkpoint(source, output, group_size=32, min_elements=4096):
         ),
         "packed_file": str(output),
     }
+    if backend == "rust":
+        result["quantization_backend"] = backend
+        result["rust_rayon_threads"] = rust_quantizer.rayon_thread_count
+    return result
 
 
 def unpack_checkpoint(source, output):
@@ -148,11 +166,15 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--group-size", type=int, default=32)
     parser.add_argument("--min-elements", type=int, default=4096)
+    parser.add_argument("--backend", choices=("numpy", "rust"), default="numpy")
+    parser.add_argument("--rust-library", default=None,
+                        help="optional Rust DLL/shared-library path for --backend rust")
     args = parser.parse_args(argv)
 
     if args.action == "pack":
         result = pack_checkpoint(
-            args.input, args.output, args.group_size, args.min_elements
+            args.input, args.output, args.group_size, args.min_elements,
+            backend=args.backend, rust_library=args.rust_library,
         )
     else:
         result = unpack_checkpoint(args.input, args.output)

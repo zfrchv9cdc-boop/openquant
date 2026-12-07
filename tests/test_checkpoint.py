@@ -3,6 +3,7 @@ import pytest
 from safetensors.numpy import load_file, save_file
 
 from openquant.checkpoint import pack_checkpoint, unpack_checkpoint
+from openquant.rust_groupwise import default_library_path
 
 
 @pytest.fixture
@@ -26,6 +27,10 @@ def test_round_trip(sample, tmp_path):
     stats = pack_checkpoint(
         source, packed, group_size=16, min_elements=1
     )
+    assert set(stats) == {
+        "quantized_tensors", "total_tensors", "original_bytes",
+        "packed_bytes_with_manifest", "reduction_pct", "packed_file",
+    }
     assert stats["quantized_tensors"] == 2
     assert packed.with_suffix(".json").exists()
 
@@ -85,3 +90,40 @@ def test_small_weights_remain_raw(sample, tmp_path):
 
     for name, array in original.items():
         np.testing.assert_array_equal(actual[name], array)
+
+
+def test_unknown_checkpoint_backend_is_rejected(sample, tmp_path):
+    source, _ = sample
+    with pytest.raises(ValueError, match="backend"):
+        pack_checkpoint(source, tmp_path / "packed.safetensors", backend="cuda")
+
+
+def test_rust_library_cannot_be_passed_to_numpy_backend(sample, tmp_path):
+    source, _ = sample
+    with pytest.raises(ValueError, match="only valid"):
+        pack_checkpoint(source, tmp_path / "packed.safetensors",
+                        backend="numpy", rust_library="unused.dll")
+
+
+def test_rust_checkpoint_roundtrip_matches_numpy_bytes(sample, tmp_path):
+    library = default_library_path()
+    if not library.is_file():
+        pytest.skip("experimental Rust library has not been built")
+    source, _ = sample
+    numpy_path = tmp_path / "numpy.safetensors"
+    rust_path = tmp_path / "rust.safetensors"
+    pack_checkpoint(source, numpy_path, group_size=16, min_elements=1)
+    result = pack_checkpoint(source, rust_path, group_size=16, min_elements=1,
+                             backend="rust", rust_library=library)
+    numpy_archive = load_file(str(numpy_path))
+    rust_archive = load_file(str(rust_path))
+    assert set(numpy_archive) == set(rust_archive)
+    for name in numpy_archive:
+        np.testing.assert_array_equal(numpy_archive[name], rust_archive[name])
+    assert result["quantization_backend"] == "rust"
+    assert result["rust_rayon_threads"] >= 1
+    manifest = __import__("json").loads(rust_path.with_suffix(".json").read_text())
+    assert manifest["quantization_backend"] == "rust-rayon-abi-v1"
+    restored_path = tmp_path / "rust-restored.safetensors"
+    unpack_checkpoint(rust_path, restored_path)
+    assert set(load_file(str(restored_path))) == set(load_file(str(source)))

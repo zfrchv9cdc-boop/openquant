@@ -60,6 +60,18 @@ def evaluate_config(model, names, replacements, rows, tokenizer, device, batch, 
         return get_embeddings(model, tokenizer, rows, device, batch, max_length)
 
 
+def paired_spearman_comparisons(gold, fp32_scores, planned_scores, candidate_scores,
+                                seed, draws):
+    """Return labeled paired intervals using the named baseline vectors."""
+    return {
+        "spearman_delta_vs_fp32_bootstrap_95pct": paired_spearman_delta_interval(
+            gold, fp32_scores, candidate_scores, seed, draws),
+        "spearman_delta_vs_pairwise_planned_bootstrap_95pct":
+            paired_spearman_delta_interval(
+                gold, planned_scores, candidate_scores, seed, draws),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--measurements", nargs="+", required=True)
@@ -152,6 +164,11 @@ def main():
                 tokenizer, args.device, args.batch, args.max_length)
         embeddings = outputs_by_choice[key]
         scores = (embeddings[0::2] * embeddings[1::2]).sum(dim=1).numpy()
+        planned_embeddings = outputs_by_choice[
+            tuple(sorted(variants["pairwise_planned"]))]
+        planned_scores = (planned_embeddings[0::2] * planned_embeddings[1::2]).sum(dim=1).numpy()
+        comparisons = paired_spearman_comparisons(
+            gold, fp32_scores, planned_scores, scores, args.seed, args.draws)
         result = {"quantized_layers": list(key),
                   "selected_candidate_array_bytes": sum(storage[name]["packed_bytes"] if name in selected
                       else storage[name]["dense_bytes"] for name in names),
@@ -159,11 +176,11 @@ def main():
                   "pair_score_mae_bootstrap_95pct": bootstrap_mean_interval(
                       pair_drift(reference, embeddings), seed=args.seed, draws=args.draws),
                   "labeled_spearman": quality(heldout, embeddings),
-                  "spearman_delta_vs_fp32_bootstrap_95pct": paired_spearman_delta_interval(
-                      gold, fp32_scores, scores, args.seed, args.draws)}
+                  "spearman_delta_vs_fp32_bootstrap_95pct":
+                      comparisons["spearman_delta_vs_fp32_bootstrap_95pct"]}
         if label != "pairwise_planned":
-            result["spearman_delta_vs_pairwise_planned_bootstrap_95pct"] = paired_spearman_delta_interval(
-                gold, fp32_scores, scores, args.seed, args.draws)
+            result["spearman_delta_vs_pairwise_planned_bootstrap_95pct"] = comparisons[
+                "spearman_delta_vs_pairwise_planned_bootstrap_95pct"]
         results[label] = result
     caveat = ("The actual pretrained MiniLM is evaluated on an exact-overlap-filtered held-out split, but all candidates run as dense FP32 Linear layers with dequantized weights. "
           "This does not measure packed inference, deployed memory, latency, or an external quantizer. "

@@ -8,5 +8,6 @@ dist/
 *.bak
 benchmark_*.txt
 reports/
+research/rust_groupwise/target/
 
 models/

@@ -1,0 +1,12 @@
+[package]
+name = "openquant-rust-groupwise"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "openquant_rust_groupwise"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rayon = "1.12.0"

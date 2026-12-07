@@ -102,3 +102,40 @@ It does support the narrower conclusion that bias fusion gives a repeatable
 4-7% CUDA Graph latency reduction, unchanged task scores, and slightly lower
 temporary peak allocation in this MiniLM experiment. Another model and an
 independent task are still needed before calling this broadly validated.
+
+## Corrected-baseline repeat (2026-12-07)
+
+After `fuse_output` became the `PackedInt4Linear` default, simply loading the
+OpenQuant checkpoint no longer recreated the original unfused comparator. The
+GPU harness now explicitly disables both fusion flags on all 37 packed Linear
+layers in its baseline and records those settings in its report. The fused
+treatments are then made from copies of that baseline.
+
+The corrected repeat used seed 220, the same 256-pair STS-B validation
+protocol, 40 interleaved CUDA Graph samples per treatment and shape, and
+component-bootstrap quality comparisons. Results for bias fusion alone:
+
+| Shape | Baseline median (ms) | Bias-fused median (ms) | Candidate/baseline | Paired latency interval (ms) | Peak allocation saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1x16 | 0.7562 | 0.7099 | 0.9387 | [-0.0451, -0.0307] | 12,288 B |
+| 4x32 | 0.7781 | 0.7405 | 0.9516 | [-0.0413, -0.0352] | 98,304 B |
+| 8x64 | 1.2758 | 1.1886 | 0.9317 | [-0.0891, -0.0860] | 393,216 B |
+
+Bias fusion produced exactly zero change in the measured STS-B Spearman and
+Pearson scores. Unique tensor storage remained 14,311,520 bytes for every
+INT4 treatment (FP32 reference: 90,861,056 bytes; FP16 reference: 45,434,624
+bytes). Those are model tensor-storage counts, not total process or peak VRAM.
+The ratios reproduce the earlier 4-7% direction. The predeclared 10% speed
+gate still fails, so this is a small, measured kernel improvement rather than
+a breakthrough or a new compression-quality operating point.
+
+The raw run is `reports/research_fused_int4_io_seed220_corrected.json`; its
+report records the checkpoint hashes, dataset fingerprint, chosen sentence
+indices, exact execution flags, and raw timing samples. The pairwise planner's
+separately discovered interval-labeling issue is documented in
+`RESEARCH_REPRODUCIBILITY_CORRECTIONS.md`.
+
+After these reproducibility fixes and regression tests, the full repository
+suite passed: 385 passed, 9 skipped. After the optional Rust checkpoint
+backend and its compatibility tests were added, the complete suite passed
+again: 395 passed, 9 skipped.

@@ -12,7 +12,10 @@ from torch import nn
 from openquant.groupwise import quantize_int4_groupwise
 from openquant.inference_v07 import PackedInt4Linear
 from research_fused_int4_io_gpu import evaluate_fused_io_screen
-from research_fused_int4_io_gpu import enable_fused_io
+from research_fused_int4_io_gpu import (
+    configure_unfused_openquant_baseline,
+    enable_fused_io,
+)
 
 
 def make_results(candidate_ratios=(0.89, 1.00, 1.02), delta_intervals=((-0.2, -0.1), (-0.01, 0.01), (-0.01, 0.01))):
@@ -84,4 +87,12 @@ def test_enable_fused_io_requires_and_sets_full_packed_layer_coverage():
 def test_enable_fused_io_rejects_partial_layer_inventory():
     with pytest.raises(ValueError, match="expected 37"):
         enable_fused_io(make_packed_model(36))
+
+
+def test_experiment_baseline_explicitly_disables_both_fusions():
+    model = nn.Sequential(*make_packed_model(37))
+    paths = configure_unfused_openquant_baseline(model)
+    assert len(paths) == 37
+    assert all(not model.get_submodule(path).fuse_output for path in paths)
+    assert all(not model.get_submodule(path).fuse_activation_cast for path in paths)
 

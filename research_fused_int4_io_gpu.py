@@ -60,6 +60,12 @@ def enable_fused_io(model, *, fuse_output=True, fuse_activation_cast=True):
     return paths
 
 
+def configure_unfused_openquant_baseline(model):
+    """Restore the pre-fusion execution flags on every packed Linear."""
+    return enable_fused_io(
+        model, fuse_output=False, fuse_activation_cast=False)
+
+
 def evaluate_fused_io_screen(results, quality_delta, candidate_name="fused_int4_io"):
     """Apply fixed latency/quality gates; missing evidence fails closed."""
     required = {(1, 16), (4, 32), (8, 64)}
@@ -185,6 +191,7 @@ def main():
     openquant, counts = load_packed_model(archive)
     if counts != {"linear": 37, "embedding": 2}:
         raise ValueError(f"unexpected packed model inventory: {counts}")
+    baseline_paths = configure_unfused_openquant_baseline(openquant)
     treatments = {}
     for name, fuse_output, fuse_activation_cast in (
             ("fused_bias_only", True, False),
@@ -260,6 +267,11 @@ def main():
         "archive_sha256": sha256_file(archive),
         "inventory": inventory,
         "fused_linear_paths": enabled_paths,
+        "openquant_baseline_execution": {
+            "fuse_output": False,
+            "fuse_activation_cast": False,
+            "explicitly_configured_layer_count": len(baseline_paths),
+        },
         "treatments": {"fused_bias_only": {"fuse_output": True, "fuse_activation_cast": False},
                        "fused_cast_only": {"fuse_output": False, "fuse_activation_cast": True},
                        "fused_int4_io": {"fuse_output": True, "fuse_activation_cast": True}},

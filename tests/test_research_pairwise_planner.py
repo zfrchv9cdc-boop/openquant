@@ -5,7 +5,7 @@ import random
 import pytest
 
 from research_pairwise_planner import load_measurements, plan
-from research_pairwise_validate import sample_indices
+from research_pairwise_validate import paired_spearman_comparisons, sample_indices
 
 
 def candidate(name, packed, dense, delta):
@@ -126,3 +126,25 @@ def test_heldout_sample_selection_is_deterministic_and_subset_only():
     assert set(chosen) <= set(eligible)
     with pytest.raises(ValueError):
         sample_indices(eligible, 21, 55)
+
+
+def test_reported_candidate_intervals_use_their_named_baselines():
+    import numpy as np
+
+    from research_clipping_minilm import paired_spearman_delta_interval
+
+    gold = np.arange(20, dtype=np.float64)
+    fp32 = gold.copy()
+    planned = gold[::-1].copy()
+    candidate = gold.copy()
+    actual = paired_spearman_comparisons(
+        gold, fp32, planned, candidate, seed=77, draws=256)
+    expected_fp32 = paired_spearman_delta_interval(
+        gold, fp32, candidate, seed=77, draws=256)
+    expected_planned = paired_spearman_delta_interval(
+        gold, planned, candidate, seed=77, draws=256)
+
+    assert actual["spearman_delta_vs_fp32_bootstrap_95pct"] == expected_fp32
+    assert actual["spearman_delta_vs_pairwise_planned_bootstrap_95pct"] == expected_planned
+    assert actual["spearman_delta_vs_fp32_bootstrap_95pct"] != \
+        actual["spearman_delta_vs_pairwise_planned_bootstrap_95pct"]
