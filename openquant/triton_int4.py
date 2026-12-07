@@ -5,12 +5,13 @@ import triton.language as tl
 
 @triton.jit
 def _int4_matmul(
-    X, Q, S, Y,
+    X, Q, S, BIAS, Y,
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
     KP: tl.constexpr,
     GROUP: tl.constexpr,
+    HAS_BIAS: tl.constexpr,
     BM: tl.constexpr,
     BN: tl.constexpr,
     BK: tl.constexpr,
@@ -31,7 +32,7 @@ def _int4_matmul(
             X + m[:, None] * K + k[None, :],
             mask=(m[:, None] < M) & (k[None, :] < K),
             other=0,
-        )
+        ).to(tl.float16)
 
         # Each byte contains two INT4 weights.
         packed = tl.load(
@@ -68,6 +69,10 @@ def _int4_matmul(
         acc = tl.dot(x, tl.trans(weights), acc)
 
     # Store completed output.
+    if HAS_BIAS:
+        bias = tl.load(BIAS + n, mask=n < N, other=0).to(tl.float32)
+        acc = acc + bias[None, :]
+
     tl.store(
         Y + m[:, None] * N + n[None, :],
         acc,
@@ -75,11 +80,11 @@ def _int4_matmul(
     )
 
 
-def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, block_n=64, block_k=64, num_warps=4, algorithm="auto"):
+def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, block_n=64, block_k=64, num_warps=4, algorithm="auto", bias=None, output_dtype=torch.float32):
     """Fused groupwise INT4 dequantization + matrix multiplication."""
 
-    if x.ndim != 2 or x.dtype != torch.float16:
-        raise ValueError("Input must be a 2D FP16 tensor")
+    if x.ndim != 2 or x.dtype not in (torch.float16, torch.float32):
+        raise ValueError("Input must be a 2D FP16 or FP32 tensor")
 
     if not x.is_cuda or not packed.is_cuda or not scales.is_cuda:
         raise ValueError("All tensors must be on CUDA")
@@ -114,6 +119,12 @@ def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, bloc
     if not packed.is_contiguous() or not scales.is_contiguous():
         raise ValueError("Weights and scales must be contiguous")
 
+    if bias is not None:
+        if bias.device != x.device or bias.shape != (n,) or bias.dtype != torch.float32 or not bias.is_contiguous():
+            raise ValueError("Bias must be contiguous FP32 on the input GPU with shape (out_features,)")
+    if output_dtype not in (torch.float16, torch.float32):
+        raise ValueError("Output dtype must be FP16 or FP32")
+
     if packed.device != x.device or scales.device != x.device:
         raise ValueError("All tensors must use the same GPU")
 
@@ -126,10 +137,13 @@ def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, bloc
 
     if selected == "batched":
         from openquant.triton_int4_batch import batched_int4_linear
+        batch_block_n = block_n if block_n in (2, 4, 8, 16, 32) else 8
         return batched_int4_linear(
             x, packed, scales, n, group_size,
-            block_n=block_n,
+            block_n=batch_block_n,
             num_warps=num_warps,
+            bias=bias,
+            output_dtype=output_dtype,
         )
 
     if selected != "legacy":
@@ -141,10 +155,12 @@ def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, bloc
             block_n=block_n,
             block_k=block_k,
             num_warps=num_warps,
+            bias=bias,
+            output_dtype=output_dtype,
         )
 
     output = torch.empty(
-        (m, n), device=x.device, dtype=torch.float32
+        (m, n), device=x.device, dtype=output_dtype
     )
 
     bm, bn, bk = block_m, block_n, block_k
@@ -155,8 +171,9 @@ def int4_linear(x, packed, scales, out_features, group_size, *, block_m=64, bloc
     )
 
     _int4_matmul[grid](
-        x, packed, scales, output,
-        m, n, k, kp, group_size,
+        x, packed, scales,
+        bias if bias is not None else output, output,
+        m, n, k, kp, group_size, bias is not None,
         bm, bn, bk,
         num_warps=num_warps,
     )

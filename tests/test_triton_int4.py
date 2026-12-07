@@ -59,3 +59,33 @@ def test_fused_int4(shape):
         rtol=0.02,
         atol=0.02,
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+@pytest.mark.parametrize("algorithm", ["legacy", "gemv", "packed", "batched"])
+def test_fused_bias_and_output_store_odd_dimensions(algorithm):
+    rng = np.random.default_rng(77)
+    n, k, group, m = 7, 65, 16, 3
+    w = rng.normal(size=(n, k)).astype(np.float32)
+    x = torch.from_numpy(rng.normal(size=(m, k)).astype(np.float32)).cuda().half()
+    bias = torch.from_numpy(rng.normal(size=n).astype(np.float32)).cuda()
+    q = quantize_int4_groupwise(w, group)
+    packed = torch.from_numpy(q.data.copy()).cuda()
+    scales = torch.from_numpy(q.scales.copy()).cuda()
+
+    baseline = int4_linear(x.contiguous(), packed, scales, n, group,
+                           algorithm=algorithm) + bias
+    fused = int4_linear(x.contiguous(), packed, scales, n, group,
+                        algorithm=algorithm, bias=bias)
+    fused_half = int4_linear(x.contiguous(), packed, scales, n, group,
+                             algorithm=algorithm, bias=bias,
+                             output_dtype=torch.float16)
+    fused_from_fp32 = int4_linear(x.float().contiguous(), packed, scales, n, group,
+                                  algorithm=algorithm, bias=bias)
+
+    assert fused.shape == (m, n)
+    assert fused.dtype == torch.float32
+    assert fused_half.dtype == torch.float16
+    torch.testing.assert_close(fused, baseline, rtol=0, atol=1e-6)
+    torch.testing.assert_close(fused_from_fp32, baseline, rtol=0, atol=1e-6)
+    torch.testing.assert_close(fused_half.float(), baseline.half().float(), rtol=0, atol=0)

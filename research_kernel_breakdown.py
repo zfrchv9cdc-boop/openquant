@@ -134,6 +134,22 @@ def profile_layer(layer, inputs, group_size, repeats, seed):
                            int4_module.out_features, int4_module.group_size,
                            algorithm=algorithm)
 
+    def int4_fused_kernel(x):
+        fused_bias = (int4_module.bias.to(torch.float32).contiguous()
+                      if int4_module.bias is not None else None)
+        return int4_linear(x, int4_module.packed, int4_module.scales,
+                           int4_module.out_features, int4_module.group_size,
+                           algorithm=algorithm, bias=fused_bias,
+                           output_dtype=torch.float32)
+
+    def int4_fused_io_kernel(x):
+        fused_bias = (int4_module.bias.to(torch.float32).contiguous()
+                      if int4_module.bias is not None else None)
+        return int4_linear(x, int4_module.packed, int4_module.scales,
+                           int4_module.out_features, int4_module.group_size,
+                           algorithm=algorithm, bias=fused_bias,
+                           output_dtype=torch.float32)
+
     def int8_kernel(x):
         return int8_linear(x, int8_module.packed, int8_module.scales)
 
@@ -146,6 +162,15 @@ def profile_layer(layer, inputs, group_size, repeats, seed):
     def fp16_preconverted():
         return F.linear(x16, fp16_weight, fp16_bias).to(x32.dtype)
 
+    def int4_fused_full():
+        return int4_fused_kernel(flat32.to(torch.float16).contiguous())
+
+    def int4_fused_preconverted():
+        return int4_fused_kernel(x16)
+
+    def int4_fused_io_full():
+        return int4_fused_io_kernel(flat32.contiguous())
+
     def fp32_full():
         return layer(flat32)
 
@@ -156,6 +181,9 @@ def profile_layer(layer, inputs, group_size, repeats, seed):
         wrappers = {"fp32_full_wrapper": fp32_full,
                     "fp16_full_wrapper": fp16_full,
                     "fp16_linear_preconverted": fp16_preconverted,
+                    "int4_fused_output_full_wrapper": int4_fused_full,
+                    "int4_fused_output_preconverted": int4_fused_preconverted,
+                    "int4_fused_io_full_wrapper": int4_fused_io_full,
                     "int4_full_wrapper": stages4["full_wrapper"],
                     "int8_full_wrapper": stages8["full_wrapper"]}
         expected = {name: fn() for name, fn in wrappers.items()}
@@ -168,6 +196,10 @@ def profile_layer(layer, inputs, group_size, repeats, seed):
         torch.testing.assert_close(expected["int4_full_wrapper"], ref4, rtol=.03, atol=.03)
         torch.testing.assert_close(expected["int8_full_wrapper"], ref8, rtol=.03, atol=.03)
         torch.testing.assert_close(expected["int4_full_wrapper"], module4.reshape(-1, layer.out_features), rtol=0, atol=0)
+        torch.testing.assert_close(expected["int4_fused_output_full_wrapper"],
+                                   expected["int4_full_wrapper"], rtol=0, atol=1e-6)
+        torch.testing.assert_close(expected["int4_fused_io_full_wrapper"],
+                                   expected["int4_full_wrapper"], rtol=0, atol=1e-6)
         torch.testing.assert_close(expected["int8_full_wrapper"], module8.reshape(-1, layer.out_features), rtol=0, atol=0)
 
     results = {}
@@ -181,6 +213,9 @@ def profile_layer(layer, inputs, group_size, repeats, seed):
         "int4_bias_add_precomputed": lambda: stages4["bias_add_precomputed_output"](raw4),
         "int4_output_cast_precomputed": lambda: stages4["output_cast_precomputed_output"](raw4),
         "int4_full_wrapper": stages4["full_wrapper"],
+        "int4_fused_output_full_wrapper": int4_fused_full,
+        "int4_fused_output_preconverted": int4_fused_preconverted,
+        "int4_fused_io_full_wrapper": int4_fused_io_full,
         "int8_activation_cast": stages8["activation_cast_contiguous"],
         "int8_kernel_preconverted": lambda: stages8["kernel_preconverted_input"](x16),
         "int8_bias_add_precomputed": lambda: stages8["bias_add_precomputed_output"](raw8),

@@ -108,6 +108,11 @@ def test_packed_linear_gpu_matches_reference():
     )
 
     actual = packed_layer(x)
+    fused_layer = PackedInt4Linear(
+        original, q.data, q.scales, q.shape, 16,
+        fuse_output=True, fuse_activation_cast=True,
+    ).cuda()
+    fused_actual = fused_layer(x)
 
     restored = torch.from_numpy(
         dequantize_int4_groupwise(q)
@@ -123,3 +128,4 @@ def test_packed_linear_gpu_matches_reference():
         rtol=0.02,
         atol=0.02,
     )
+    torch.testing.assert_close(fused_actual, actual, rtol=0, atol=1e-6)

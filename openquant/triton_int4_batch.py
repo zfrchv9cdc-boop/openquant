@@ -6,12 +6,13 @@ import triton.language as tl
 
 @triton.jit
 def _batched_gemv_kernel(
-    X, Q, S, Y,
+    X, Q, S, BIAS, Y,
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
     KP: tl.constexpr,
     GROUP: tl.constexpr,
+    HAS_BIAS: tl.constexpr,
     BM: tl.constexpr,
     BN: tl.constexpr,
     BC: tl.constexpr,
@@ -57,13 +58,13 @@ def _batched_gemv_kernel(
         X + m[:, None] * K + k0[None, :],
         mask=(m[:, None] < M) & (k0[None, :] < K),
         other=0,
-    ).to(tl.float32)
+    ).to(tl.float16).to(tl.float32)
 
     x1 = tl.load(
         X + m[:, None] * K + k1[None, :],
         mask=(m[:, None] < M) & (k1[None, :] < K),
         other=0,
-    ).to(tl.float32)
+    ).to(tl.float16).to(tl.float32)
 
     # Broadcast inputs against weights:
     # [M, 1, K/2] * [1, N, K/2].
@@ -74,6 +75,10 @@ def _batched_gemv_kernel(
 
     result = tl.sum(partial, axis=2)
 
+    if HAS_BIAS:
+        bias = tl.load(BIAS + n, mask=n < N, other=0).to(tl.float32)
+        result = result + bias[None, :]
+
     tl.store(
         Y + m[:, None] * N + n[None, :],
         result,
@@ -83,7 +88,7 @@ def _batched_gemv_kernel(
 
 def batched_int4_linear(
     x, packed, scales, out_features, group_size,
-    *, block_n=8, num_warps=4
+    *, block_n=8, num_warps=4, bias=None, output_dtype=torch.float32
 ):
     m, k = x.shape
 
@@ -102,14 +107,16 @@ def batched_int4_linear(
     output = torch.empty(
         (m, out_features),
         device=x.device,
-        dtype=torch.float32,
+        dtype=output_dtype,
     )
+    bias_arg = bias if bias is not None else output
 
     _batched_gemv_kernel[
         (triton.cdiv(out_features, block_n),)
     ](
-        x, packed, scales, output,
+        x, packed, scales, bias_arg, output,
         m, out_features, k, kp, group_size,
+        bias is not None,
         triton.next_power_of_2(m),
         block_n,
         bc,

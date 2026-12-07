@@ -36,7 +36,8 @@ class PackedInt4Linear(nn.Module):
     """Linear layer that never stores a dequantized weight matrix."""
 
     def __init__(
-        self, original, data, scales, shape, group_size
+        self, original, data, scales, shape, group_size, *,
+        fuse_output=False, fuse_activation_cast=False,
     ):
         super().__init__()
 
@@ -62,6 +63,8 @@ class PackedInt4Linear(nn.Module):
         self.in_features = k
         self.out_features = n
         self.group_size = group_size
+        self.fuse_output = bool(fuse_output)
+        self.fuse_activation_cast = bool(fuse_activation_cast)
 
         self.register_buffer(
             "packed", as_tensor(data).reshape(-1)
@@ -85,9 +88,12 @@ class PackedInt4Linear(nn.Module):
 
         shape = x.shape[:-1]
 
-        # The existing Triton kernel accepts contiguous FP16 inputs.
+        # Experimental fused input casting keeps the FP32 buffer and casts at load.
         flat = x.reshape(-1, self.in_features)
-        flat = flat.to(torch.float16).contiguous()
+        if self.fuse_activation_cast:
+            flat = flat.contiguous()
+        else:
+            flat = flat.to(torch.float16).contiguous()
 
         m = flat.shape[0]
 
@@ -104,9 +110,13 @@ class PackedInt4Linear(nn.Module):
             self.out_features,
             self.group_size,
             algorithm=algorithm,
+            bias=(self.bias.to(torch.float32).contiguous()
+                  if self.fuse_output and self.bias is not None else None),
+            output_dtype=(x.dtype if self.fuse_output and x.dtype in (torch.float16, torch.float32)
+                          else torch.float32),
         )
 
-        if self.bias is not None:
+        if self.bias is not None and not self.fuse_output:
             output = output + self.bias.to(output.dtype)
 
         return output.reshape(
