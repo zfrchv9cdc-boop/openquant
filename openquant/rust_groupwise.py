@@ -9,14 +9,18 @@ from openquant.groupwise import Groupwise4
 
 
 def default_library_path():
-    """Return the Rust library path produced by the repository Cargo build."""
-    root = Path(__file__).resolve().parent.parent
+    """Find a bundled Rust library, then fall back to the source Cargo build."""
+    package_dir = Path(__file__).resolve().parent
     if sys.platform == "win32":
         filename = "openquant_rust_groupwise.dll"
     elif sys.platform == "darwin":
         filename = "libopenquant_rust_groupwise.dylib"
     else:
         filename = "libopenquant_rust_groupwise.so"
+    bundled = package_dir / "_native" / filename
+    if bundled.is_file():
+        return bundled
+    root = package_dir.parent
     return root / "research" / "rust_groupwise" / "target" / "release" / filename
 
 

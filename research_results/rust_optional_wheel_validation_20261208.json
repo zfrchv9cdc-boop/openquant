@@ -1,0 +1,63 @@
+{
+  "status": "passed_optional_rust_wheel_packaging_and_correctness",
+  "scope": "Packaging and numerical parity only; no inference speed claim",
+  "platform": "Windows x86_64",
+  "python": "3.12.10",
+  "torch": "2.14.1+cu130",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "rustc": "1.98.1",
+  "cargo": "1.98.1",
+  "wheel_builds": {
+    "default": {
+      "filename": "openquant_lab-0.7.0.dev0-py3-none-any.whl",
+      "size_bytes": 75787,
+      "contains_rust_library": false
+    },
+    "rust_enabled_from_checkout": {
+      "filename": "openquant_lab-0.7.0.dev0-py3-none-win_amd64.whl",
+      "size_bytes": 181444,
+      "tag": "py3-none-win_amd64",
+      "contains_rust_library": true
+    },
+    "rust_enabled_from_source_distribution": {
+      "filename": "openquant_lab-0.7.0.dev0-py3-none-win_amd64.whl",
+      "size_bytes": 181445,
+      "tag": "py3-none-win_amd64",
+      "contains_rust_library": true,
+      "source_distribution_included_cargo_manifest_lock_and_rust_source": true
+    }
+  },
+  "installed_wheel_validation": {
+    "installed_outside_repository_checkout": true,
+    "bundled_dll_loaded_from_package_native_directory": true,
+    "rayon_threads": 16,
+    "odd_dimension_test_matrix_numpy_and_rust_data_equal": true,
+    "odd_dimension_test_matrix_numpy_and_rust_scales_equal": true
+  },
+  "real_minilm_checkpoint_validation": {
+    "source_sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+    "reference_int4_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+    "installed_wheel_output_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+    "safetensors_entries": 143,
+    "quantized_matrices": 39,
+    "raw_matrix_and_manifest_equivalence_except_backend_marker": true,
+    "packed_payload_bytes": 14307424,
+    "gpu_loader_inventory": {
+      "linear": 37,
+      "embedding": 2
+    },
+    "gpu_embedding_output_exact_match": true,
+    "gpu_output_max_absolute_difference": 0.0
+  },
+  "tests": {
+    "rust_groupwise_pytest": "9 passed",
+    "full_pytest": "452 passed, 12 skipped",
+    "rust_crate_tests": "3 passed"
+  },
+  "limitations": [
+    "Only Windows x86_64 wheel building and loading were tested.",
+    "The ordinary wheel intentionally remains pure Python and does not include the Rust library.",
+    "The optional Rust library accelerates CPU checkpoint conversion; this report does not measure faster model inference.",
+    "The optional Rust wheel build requires a working Cargo toolchain."
+  ]
+}
