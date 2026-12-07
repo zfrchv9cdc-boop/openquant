@@ -101,16 +101,82 @@ peaks, not isolated per-model VRAM measurements. The opt-in GPU test also ran 25
 repeated calls and verified that live allocated memory returned to its prior
 level.
 
+## Cross-model replication: MiniLM L3
+
+The research runner `research_fused_bert_cross_model.py` tests a second real
+checkpoint, `sentence-transformers/paraphrase-MiniLM-L3-v2`, pinned to model
+revision `4ca70771034acceecb2e72475f72050fcdde4ddc`. Its configuration is BERT
+with 3 layers, 384 hidden dimensions, absolute positions, and a 512-row
+position table. Sentence-Transformers metadata specifies masked mean pooling;
+the benchmark evaluates cosine similarity, for which normalizing pooled vectors
+does not change pair scores.
+
+This runner constructs the normal OpenQuant groupwise INT4 model in memory,
+quantizing 19 linear matrices plus the word and position tables at group size
+32. It compares that model to the same weights with fused embeddings, plus
+FP16 and FP32 controls. Token-type embeddings, biases, and LayerNorm weights
+remain at their original precision, following the current OpenQuant INT4
+checkpoint policy. The fused path changes neither the quantized arrays nor
+their storage.
+
+Three complete runs passed the predeclared screen: two timing/quality runs on
+STS-B validation with different seeds, and one on the separate SICK-R test set.
+Each run used 40 interleaved CUDA Graph repetitions and 25 interleaved text
+request repetitions per shape. The text request includes tokenization, device
+transfer, the encoder, synchronization, and copying output embeddings back to
+CPU. Every paired latency confidence interval in these reports favored the
+fused path.
+
+| Dataset / numeric seed | CUDA Graph latency reduction at 1×16 / 4×32 / 8×64 | Full text-request latency reduction at 1×16 / 4×32 / 8×64 | Screen |
+| --- | ---: | ---: | --- |
+| STS-B validation / 20261208 | 16.8% / 7.8% / 5.6% | 16.0% / 10.1% / 8.1% | Pass |
+| STS-B validation / 20261209 | 16.9% / 8.0% / 5.8% | 14.4% / 12.4% / 11.5% | Pass |
+| SICK-R test / 20261210 | 16.6% / 8.1% / 5.8% | 14.9% / 12.0% / 11.2% | Pass |
+
+“Latency reduction” is calculated from the paired median ratio in each raw
+report. The screen requires quality non-inferiority within 0.002 Spearman,
+numerical output tolerance, no tested shape more than 5% slower, and at least
+one 10% latency win with a paired interval below zero. All three runs met those
+conditions.
+
+| Dataset | Pairs / connected components | INT4 Spearman | Fused INT4 Spearman | Fused − INT4, 95% component-bootstrap interval |
+| --- | ---: | ---: | ---: | ---: |
+| STS-B validation | 1,500 / 1,413 | 0.866533 | 0.866531 | −0.0000019; intervals across two seeds: [−0.0000268, +0.0000197] and [−0.0000269, +0.0000190] |
+| SICK-R test | 9,927 / 613 | 0.762199 | 0.762201 | +0.0000019 [−0.0000018, +0.0000070] |
+
+The L3 INT4 and fused INT4 tensor storage is 10,933,856 bytes in both cases,
+versus 34,787,840 bytes for FP16 and 69,567,488 bytes for FP32. That is about
+6.36× smaller than its FP32 tensor storage, but fusion itself saves no more
+weight memory. Combined peak allocated VRAM was 282,540,032 bytes in the STS-B
+run and 401,668,096 bytes in the SICK-R run, with all four model variants
+resident together; these are not per-model memory figures. The task scores
+versus FP32 are also included in each report. On SICK-R, for example, the INT4
+baseline is about 0.004 Spearman below FP32, while fusion preserves the INT4
+score within a few millionths.
+
+The tracked raw data are [STS-B seed 20261208](research_results/fused_bert_embeddings_minilm_l3_stsb_validation_seed20261208.json),
+[STS-B seed 20261209](research_results/fused_bert_embeddings_minilm_l3_stsb_validation_seed20261209.json),
+and [SICK-R seed 20261210](research_results/fused_bert_embeddings_minilm_l3_sickr_test_seed20261210.json).
+These are numeric random seeds, not dates of publication. The reports include
+model and dataset revisions, hashes, per-run samples, bootstrap intervals,
+storage, and graph replay checks.
+
+The three L3 benchmark runs executed on the RTX 5060 Ti and asserted the fused
+stage output, sentence-vector finiteness, and changed-token CUDA Graph replay.
+The full repository suite on this source revision reported 424 passed and 10
+skipped; the skipped tests retain their existing opt-in/platform conditions.
+
 ## Decision
 
 This is a reproducible, small Pareto improvement over OpenQuant's current INT4
-implementation on the tested MiniLM workloads: same weights, same tensor
-storage, task scores within a tight non-inferiority interval, and lower latency.
-The SICK-R 8×64 request crossed the 10% exploratory threshold. It does not meet
-the 30% ambition, does not beat the faster but larger FP16/FP32 references on
-latency, and does not establish novelty. Keep it research-only until it is
-tested on more model families and compared with an installable third-party
-low-bit embedding runtime.
+implementation on two MiniLM BERT checkpoints and two STS datasets: same weights,
+same tensor storage, task scores within the predeclared non-inferiority interval,
+and lower latency. It does not meet the 30% ambition, does not beat the faster
+but larger FP16/FP32 references on latency, and does not establish novelty.
+Both checkpoints share the BERT architecture, and no installable third-party
+low-bit embedding runtime was available for a fair comparison. Keep this
+experimental until it is safely exposed through an opt-in loader path and
+evaluated on another architecture family.
 
 ## Reproduce on Windows CMD
 
@@ -128,6 +194,20 @@ cmd /c "set OPENQUANT_RUN_GPU_RESEARCH=1&& .venv\Scripts\python.exe -m pytest te
 The recorded JSON reports are [STS-B validation](research_results/fused_bert_embeddings_stsb_validation_seed20261207.json)
 and [SICK-R test](research_results/fused_bert_embeddings_sickr_test_seed20261209.json).
 
+The cross-model runner uses the pinned L3 model snapshot in the Hugging Face
+cache and pinned STS dataset revisions. On a new machine, first cache the model
+revision with the command below; then run the benchmark and the full tests.
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; print(snapshot_download(repo_id='sentence-transformers/paraphrase-MiniLM-L3-v2', revision='4ca70771034acceecb2e72475f72050fcdde4ddc'))"
+.venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset stsb-validation --output reports\l3_stsb_seed08.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 20261208
+.venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset stsb-validation --output reports\l3_stsb_seed09.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 20261209
+.venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset sickr-test --output reports\l3_sickr_seed10.json --repeats 40 --text-repeats 25 --quality-batch 64 --quality-draws 1000 --seed 20261210
+.venv\Scripts\python.exe -m pytest tests\test_research_fused_bert_cross_model.py tests\test_research_fused_bert_embeddings.py -q
+.venv\Scripts\python.exe -m pytest -q
+```
+
 ## Reviewed staging commands
 
 The original dirty files in this checkout must remain unstaged. To publish only
@@ -138,5 +218,15 @@ cd /d C:\Users\ahaya\OpenQuant
 git add openquant\research_fused_bert_embeddings.py research_fused_bert_embedding_benchmark.py research_fused_embedding_benchmark.py tests\test_research_fused_bert_embeddings.py tests\triton_fused_bert_embeddings_interpreter_check.py RESEARCH_FUSED_BERT_EMBEDDINGS.md research_results\fused_bert_embeddings_stsb_validation_seed20261207.json research_results\fused_bert_embeddings_sickr_test_seed20261209.json
 git diff --cached --check
 git commit -m "Add fused packed BERT embedding research"
+git push origin development/v0.7
+```
+
+To stage only the cross-model validation package, use these reviewed paths:
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+git add research_fused_bert_cross_model.py tests\test_research_fused_bert_cross_model.py RESEARCH_FUSED_BERT_EMBEDDINGS.md research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261208.json research_results\fused_bert_embeddings_minilm_l3_stsb_validation_seed20261209.json research_results\fused_bert_embeddings_minilm_l3_sickr_test_seed20261210.json
+git diff --cached --check
+git commit -m "Validate fused embeddings on MiniLM L3"
 git push origin development/v0.7
 ```
