@@ -127,3 +127,33 @@ def test_rust_checkpoint_roundtrip_matches_numpy_bytes(sample, tmp_path):
     restored_path = tmp_path / "rust-restored.safetensors"
     unpack_checkpoint(rust_path, restored_path)
     assert set(load_file(str(restored_path))) == set(load_file(str(source)))
+
+
+def test_selected_matrix_can_be_kept_raw_in_mixed_checkpoint(sample, tmp_path):
+    source, original = sample
+    packed = tmp_path / "mixed.safetensors"
+    restored = tmp_path / "mixed-restored.safetensors"
+    pack_checkpoint(source, packed, group_size=16, min_elements=1,
+                    keep_raw_names={"layer.weight"})
+    manifest = __import__("json").loads(packed.with_suffix(".json").read_text())
+    entries = {entry["name"]: entry for entry in manifest["entries"]}
+    assert entries["layer.weight"]["mode"] == "raw"
+    assert entries["other.weight"]["mode"] == "int4_groupwise"
+    assert manifest["preserved_raw_names"] == ["layer.weight"]
+    unpack_checkpoint(packed, restored)
+    actual = load_file(str(restored))
+    np.testing.assert_array_equal(actual["layer.weight"], original["layer.weight"])
+    assert actual["other.weight"].shape == original["other.weight"].shape
+
+
+@pytest.mark.parametrize("keep_raw_names", [
+    "layer.weight",
+    {"missing.weight"},
+    {"layer.bias"},
+    ["layer.weight", "layer.weight"],
+])
+def test_invalid_mixed_checkpoint_raw_names_are_rejected(sample, tmp_path, keep_raw_names):
+    source, _ = sample
+    with pytest.raises((TypeError, ValueError)):
+        pack_checkpoint(source, tmp_path / "mixed.safetensors", group_size=16,
+                        min_elements=1, keep_raw_names=keep_raw_names)
