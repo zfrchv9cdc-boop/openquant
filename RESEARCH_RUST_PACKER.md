@@ -29,6 +29,12 @@ passes. Every packed byte and every FP32 scale matched exactly across all 39
 matrices. The resulting INT4 data and scale arrays occupied 14,175,840 bytes
 in either implementation.
 
+A further nine-pass run (`reports/research_rust_groupwise_minilm_20261212.json`)
+measured 114.64 ms for NumPy and 18.76 ms for Rust, a 6.11x speedup with a
+paired bootstrap 95% interval of [5.83x, 6.38x]. Exact byte and scale parity
+again held for all 39 matrices. This confirms the CPU packing improvement; it
+is not an inference-latency result.
+
 A separate end-to-end checkpoint creation was measured once per backend:
 0.279 s with NumPy and 0.112 s with Rust (2.49x in this one run). The output
 tensor arrays and manifest entries matched; the Rust manifest adds a 48-byte

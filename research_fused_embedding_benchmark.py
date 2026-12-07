@@ -71,6 +71,49 @@ def first_call(fn):
     return value, (time.perf_counter() - start) * 1000.0
 
 
+def text_to_ready_embedding_wall_ms(model, tokenizer, texts, length):
+    """Measure a real text request through tokenization and CPU-ready output."""
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    encoded = tokenizer(texts, padding='max_length', truncation=True,
+                        max_length=length, return_tensors='pt')
+    tokens = {key: value.cuda().contiguous() for key, value in encoded.items()}
+    with torch.inference_mode():
+        output = encode_sentences(model, tokens)
+    torch.cuda.synchronize()
+    ready = output.cpu()
+    torch.cuda.synchronize()
+    if not torch.isfinite(ready).all().item():
+        raise RuntimeError('text request produced nonfinite embeddings')
+    return (time.perf_counter() - start) * 1000.0
+
+
+def interleaved_text_request_measure(models, tokenizer, texts, length, repeats, seed):
+    """Interleave tokenizer-to-CPU-output timings for matched model variants."""
+    if repeats < 3 or len(texts) < 1:
+        raise ValueError('text timing requires at least three repeats and one text')
+    samples = {name: [] for name in models}
+    for model in models.values():
+        text_to_ready_embedding_wall_ms(model, tokenizer, texts, length)
+    torch.cuda.synchronize()
+    rng = random.Random(seed)
+    for _ in range(repeats):
+        order = list(models)
+        rng.shuffle(order)
+        for name in order:
+            samples[name].append(text_to_ready_embedding_wall_ms(
+                models[name], tokenizer, texts, length))
+    return {
+        name: {
+            'median_ms': statistics.median(values),
+            'median_bootstrap_95pct_ms': median_interval(values, seed),
+            'samples_ms': values,
+            'scope': 'tokenize text + host-to-device + encoder + synchronization + output-to-CPU',
+        }
+        for name, values in samples.items()
+    }
+
+
 def evaluate_screen(results):
     """Apply the fixed exploratory graph screen; missing evidence is inconclusive."""
     required = {(1, 16), (4, 32), (8, 64)}
@@ -108,14 +151,15 @@ def main():
     p.add_argument('--archive', default='models/minilm/minilm_int4_g32.safetensors')
     p.add_argument('--shapes', nargs='+', default=['1x16', '4x32', '8x64'])
     p.add_argument('--repeats', type=int, default=40)
+    p.add_argument('--text-repeats', type=int, default=25)
     p.add_argument('--seed', type=int, default=157)
     p.add_argument('--min-free-mb', type=int, default=2048)
     args = p.parse_args()
     out = Path(args.output)
     if out.exists():
         p.error('output exists; choose a new path')
-    if args.repeats < 2 or args.min_free_mb < 0:
-        p.error('repeats must be at least two and min-free-mb nonnegative')
+    if args.repeats < 2 or args.text_repeats < 3 or args.min_free_mb < 0:
+        p.error('graph repeats >= 2, text repeats >= 3, and min-free-mb >= 0 are required')
     shapes = [parse_shape(value) for value in args.shapes]
     if len(set(shapes)) != len(shapes):
         p.error('duplicate shape')
@@ -171,12 +215,25 @@ def main():
         graph_deltas = {name: paired_delta_stats(graphs['openquant']['samples_ms'], graphs[name]['samples_ms'], args.seed + number)
                         for name in ('fused_embedding', 'fp16')
                         if graphs['openquant'].get('status') == 'captured' and graphs[name].get('status') == 'captured'}
+        request_texts = texts[:batch]
+        text_wall = interleaved_text_request_measure(
+            models, tokenizer, request_texts, length,
+            args.text_repeats, args.seed + number)
+        text_deltas = {name: paired_delta_stats(
+            text_wall['openquant']['samples_ms'], text_wall[name]['samples_ms'],
+            args.seed + number)
+            for name in ('fused_embedding', 'fp16')}
         results.append({'shape': [batch, length], 'max_abs_embedding_error_vs_openquant': float(error.max().item()),
                         'first_embedding_calls': first_calls,
                         'eager': summary(eager, args.seed + number),
                         'eager_delta_vs_openquant': {name: paired_delta_stats(eager['openquant'], eager[name], args.seed + number)
                                                     for name in ('fused_embedding', 'fp16')},
-                        'cuda_graph': graphs, 'graph_delta_vs_openquant': graph_deltas})
+                        'cuda_graph': graphs, 'graph_delta_vs_openquant': graph_deltas,
+                        'text_to_ready_embedding_wall': {
+                            'request_sentence_count': len(request_texts),
+                            'results': text_wall,
+                            'paired_delta_vs_openquant': text_deltas,
+                        }})
         del captures
         print('completed shape', batch, length, flush=True)
     check_no_known_game()
@@ -186,9 +243,10 @@ def main():
               'dataset_fingerprint': dataset._fingerprint, 'sample_indices': indices, 'seed': args.seed,
               'preflight_utilization_percent': utilization, 'model_tensor_bytes': model_storage,
               'results': results, 'exploratory_screen': evaluate_screen(results),
-              'limitations': 'Single-session exploratory timing, pretokenized and device-resident inputs. '
+              'limitations': 'CUDA Graph and eager sections use pretokenized device-resident inputs; '
+              'text_to_ready_embedding_wall includes tokenization, transfers, synchronization and output copy. '
               'Matched execution modes only. CUDA events can include host scheduling gaps. '
-              'Interleaved samples are correlated; no independent task or peak VRAM evaluation. '
+              'Interleaved samples are correlated; no independent dataset task or peak VRAM evaluation. '
               'First-call wall time includes synchronization and compilation only on cache misses. '
               'Trusted index mode relies on the model/tokenizer validation performed outside timing. '
               'The idle guard cannot detect all GPU workloads.'}
