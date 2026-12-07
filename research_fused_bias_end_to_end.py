@@ -260,14 +260,21 @@ def eager_measure(operations, repeats, seed):
     return values
 
 
-def capture_graph(model, tokens, min_free_bytes):
+def capture_graph(model, tokens, min_free_bytes, *, reference_output=None):
     free_bytes, total_bytes = torch.cuda.mem_get_info()
     if free_bytes < min_free_bytes:
         return {"status": "skipped_low_free_memory", "free_bytes": free_bytes,
                 "required_free_bytes": min_free_bytes, "total_bytes": total_bytes}
-    with torch.inference_mode():
-        eager_reference = encode_sentences(model, tokens).detach().clone()
-        torch.cuda.synchronize()
+    if reference_output is None:
+        with torch.inference_mode():
+            eager_reference = encode_sentences(model, tokens).detach().clone()
+            torch.cuda.synchronize()
+        reference_kind = "same_model_eager"
+    else:
+        if not isinstance(reference_output, torch.Tensor):
+            raise TypeError("reference_output must be a torch.Tensor")
+        eager_reference = reference_output.detach().clone()
+        reference_kind = "caller_supplied"
     try:
         static_tokens = {key: value.clone() for key, value in tokens.items()}
         with torch.inference_mode():
@@ -288,9 +295,14 @@ def capture_graph(model, tokens, min_free_bytes):
     return {"status": "captured", "graph": graph, "output": captured_output,
             "static_tokens": static_tokens, "free_bytes_before_capture": free_bytes,
             "total_bytes": total_bytes,
-            "replay_validation": {"status": "passed",
-                                  "relative_l2_vs_eager": relative_l2(captured_output, eager_reference),
-                                  "max_abs_error": float(graph_error.max().item())}}
+            "replay_validation": {
+                "status": "passed",
+                "reference_kind": reference_kind,
+                "relative_l2_vs_reference": relative_l2(captured_output, eager_reference),
+                # Preserve the existing report key for older consumers.
+                "relative_l2_vs_eager": relative_l2(captured_output, eager_reference),
+                "max_abs_error": float(graph_error.max().item()),
+            }}
 
 
 def graph_measure_interleaved(captures, repeats, seed):

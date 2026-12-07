@@ -1,4 +1,5 @@
 from copy import deepcopy
+from contextlib import nullcontext
 
 import pytest
 
@@ -27,6 +28,7 @@ from research_fused_bias_end_to_end import (
     replace_linears,
     verify_archive_source,
     evaluate_gates,
+    capture_graph,
 )
 
 
@@ -120,3 +122,28 @@ def test_gates_report_missing_or_invalid_timings():
     assert result['storage_gate']['status'] == 'pass'
     assert result['quality_spearman_gate']['status'] == 'inconclusive'
     assert result['graph_latency_gate']['status'] == 'inconclusive'
+
+
+def test_graph_capture_can_validate_an_explicit_fallback_reference(monkeypatch):
+    class FakeGraph:
+        def replay(self):
+            return None
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (1 << 30, 1 << 30))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", FakeGraph)
+    monkeypatch.setattr(torch.cuda, "graph", lambda graph: nullcontext())
+    monkeypatch.setattr(
+        "research_fused_bias_end_to_end.encode_sentences",
+        lambda model, tokens: torch.tensor([[1.0, 2.0]]),
+    )
+    reference = torch.tensor([[1.0, 2.0]])
+
+    result = capture_graph(
+        object(), {"input_ids": torch.tensor([[1]])}, 0,
+        reference_output=reference,
+    )
+
+    assert result["status"] == "captured"
+    assert result["replay_validation"]["reference_kind"] == "caller_supplied"
+    assert result["replay_validation"]["max_abs_error"] == 0.0

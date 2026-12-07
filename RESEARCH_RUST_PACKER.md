@@ -37,6 +37,15 @@ parity held across all 39 matrices. The NumPy reference is already vectorized
 native code, so this comparison is not against Python scalar loops. The speedup
 applies to this CPU packing workload only.
 
+A new 15-trial paired rerun on the same MiniLM checkpoint is recorded at
+`research_results/rust_groupwise_minilm_fresh_rust_rewrite.json`. NumPy's median
+was 105.67 ms and Rust's was 17.16 ms (6.16×); the paired bootstrap 95% interval
+was [5.83×, 6.25×]. All 22,681,344 weights across the 39 matrices had exact
+packed-byte and scale parity. This independently repeats the packing result;
+it still does not measure faster model inference.
+The Rust crate's three unit tests and optimized release build also passed in
+the follow-up validation.
+
 A fresh end-to-end checkpoint comparison is recorded in
 `research_results/rust_checkpoint_compare_seed20261208.json`. One conversion
 per backend took 218.9 ms with NumPy and 115.3 ms with Rust (1.90x in this
@@ -85,6 +94,7 @@ cargo test --manifest-path research\rust_groupwise\Cargo.toml
 cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
 .venv\Scripts\python.exe -m openquant.checkpoint pack --input models\minilm\model.safetensors --output reports\minilm_rust_int4.safetensors --group-size 32 --min-elements 4096 --backend rust
 .venv\Scripts\python.exe research_rust_groupwise.py --output reports\research_rust_groupwise_minilm_new_run.json --group-size 32 --min-elements 4096 --repeats 9 --seed 20261210
+.venv\Scripts\python.exe research_rust_groupwise.py --output reports\research_rust_groupwise_minilm_fresh.json --group-size 32 --min-elements 4096 --repeats 15 --seed 20261213
 .venv\Scripts\python.exe research_rust_checkpoint_compare.py --output-dir reports\rust_checkpoint_compare_new_run --device cuda
 .venv\Scripts\python.exe -m pytest tests\test_checkpoint.py tests\test_research_rust_groupwise.py -q
 .venv\Scripts\python.exe -m pytest -q

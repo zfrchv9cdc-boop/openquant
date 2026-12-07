@@ -25,9 +25,11 @@ checkpoint bytes remain unchanged. With the default `trusted_indices=False`,
 eager CUDA calls validate index ranges and graph capture falls back to the
 ordinary embedding path. The faster graph-replay measurements below use
 `trusted_indices=True` only after the benchmark validates its input IDs. The
-safe default loader path has correctness coverage, but its extra per-call index
-validation has not yet been performance-characterized; do not apply the trusted
-path timings to that mode.
+safe and trusted paths have now been benchmarked separately. Safe mode checks
+CUDA indices on eager calls and uses the ordinary embedding module during graph
+capture; trusted mode validates tokenizer outputs on CPU before transfer and can
+keep the fused path inside graph capture. Their timing results are reported
+separately below.
 
 ## Prior art and novelty boundary
 
@@ -175,6 +177,54 @@ and invalid-ID handling. The full repository suite on this source revision
 reported 426 passed and 11 skipped; the skipped tests retain their existing
 opt-in/platform conditions.
 
+## Safe and trusted loader audit: MiniLM L6
+
+Two corrected runs compare `fuse_embeddings=False`, safe fused mode, and
+prevalidated trusted mode on the full `sentence-transformers/all-MiniLM-L6-v2`
+checkpoint. Each used 40 interleaved graph replays and 25 interleaved end-to-end
+text requests at 1×16, 4×32, and 8×64. The request timer includes tokenization,
+validation, host-to-device transfer, encoding, synchronization, and copying the
+embedding back to CPU. Trusted mode includes CPU range checks in this timer.
+
+The quality run covers the full 1,500-pair STS-B validation split and 1,413
+sentence-reuse components. It validates all 94 CPU token batches before any
+trusted-mode transfer, then reuses the exact same token batches across the
+three model variants. Both fused modes reached Spearman 0.864227 against 0.864209
+for OpenQuant INT4; the delta was +0.000017 with component-bootstrap 95% ranges
+of [−0.0000143, +0.0000554] and [−0.0000151, +0.0000608] in the two runs. The
+maximum embedding difference from OpenQuant was below 6.4×10⁻⁵. All three
+variants use 14,311,520 bytes of model tensors. Peak allocation with all three
+resident was 197,258,752 bytes, not a per-model VRAM figure.
+
+| Shape | Safe text latency reduction, seeds 952 / 953 | Trusted text latency reduction, seeds 952 / 953 |
+| --- | ---: | ---: |
+| 1×16 | 3.50% / 2.90%; both paired intervals below zero | 8.41% / 6.46%; both intervals below zero |
+| 4×32 | 1.75% / 1.73%; both paired intervals below zero | 4.80% / 7.30%; both intervals below zero |
+| 8×64 | 2.15% / 7.04%; both intervals include zero | 7.06% / 9.54%; both intervals below zero |
+
+The paired trusted-mode latency intervals were computed from interleaved
+request samples; exact millisecond intervals and all raw timings are in the
+[seed 952 report](research_results/fused_loader_modes_minilm_l6_stsb_seed952.json)
+and [seed 953 report](research_results/fused_loader_modes_minilm_l6_stsb_seed953.json).
+The all-input quality confidence interval crosses zero, so there is no claim of
+better semantic quality.
+
+The graph results explain when the fusion helps. Safe mode falls back to the
+ordinary embedding path while capturing, and its replay latency was
+indistinguishable from OpenQuant in all shapes. Trusted mode kept the fused
+kernel in the graph and reduced replay time by about 0.049 ms at 1×16 and
+0.034–0.036 ms at 8×64 in both runs; the 4×32 result was favorable in one run
+but noisy in the other. A benchmark validation bug was also fixed: safe graph
+fallback output is compared with the baseline eager output, rather than its
+different-order fused eager result. The strict 1×10⁻⁵ replay gate was retained.
+
+This establishes a repeatable request-latency improvement for this one L6 model
+and setup, not a general Rust or quantization speedup. Safe mode is modest and
+misses a gain on the largest tested text shape; the trusted path requires the
+caller to validate IDs before it is used. The implementation remains opt-in.
+The follow-up source passed the full suite (434 passed, 11 skipped) and the
+GPU-enabled packed-loader tests (3 passed).
+
 ## Decision
 
 This is a reproducible, small Pareto improvement over OpenQuant's current INT4
@@ -183,10 +233,10 @@ same tensor storage, task scores within the predeclared non-inferiority interval
 and lower latency. It does not meet the 30% ambition, does not beat the faster
 but larger FP16/FP32 references on latency, and does not establish novelty.
 Both checkpoints share the BERT architecture, and no installable third-party
-low-bit embedding runtime was available for a fair comparison. The fused path
-is now reachable through an experimental loader option, but stays opt-in until
-both safe and trusted-index timings are characterized and another architecture
-family is tested.
+low-bit embedding runtime was available for a fair comparison. Safe and trusted
+loader modes are now characterized on MiniLM L6, including their distinct graph
+behavior, but both remain opt-in until another architecture family and a direct
+third-party comparison are tested.
 
 ## Reproduce on Windows CMD
 
@@ -198,6 +248,8 @@ cd /d C:\Users\ahaya\OpenQuant
 cmd /c "set OPENQUANT_RUN_GPU_RESEARCH=1&& .venv\Scripts\python.exe -m pytest tests\test_research_fused_bert_embeddings.py -q"
 .venv\Scripts\python.exe research_fused_bert_embedding_benchmark.py --output reports\fused_bert_stsb_reproduction.json --dataset stsb-validation --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 782
 .venv\Scripts\python.exe research_fused_bert_embedding_benchmark.py --output reports\fused_bert_sickr_reproduction.json --dataset sickr-test --repeats 40 --text-repeats 25 --quality-batch 64 --quality-draws 1000 --seed 783
+.venv\Scripts\python.exe research_fused_loader_modes.py --output reports\fused_loader_modes_seed952.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 952
+.venv\Scripts\python.exe research_fused_loader_modes.py --output reports\fused_loader_modes_seed953.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 1000 --seed 953
 .venv\Scripts\python.exe -m pytest -q
 ```
 
