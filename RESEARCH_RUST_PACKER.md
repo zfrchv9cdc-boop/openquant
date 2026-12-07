@@ -29,11 +29,23 @@ passes. Every packed byte and every FP32 scale matched exactly across all 39
 matrices. The resulting INT4 data and scale arrays occupied 14,175,840 bytes
 in either implementation.
 
-A further nine-pass run (`reports/research_rust_groupwise_minilm_20261212.json`)
-measured 114.64 ms for NumPy and 18.76 ms for Rust, a 6.11x speedup with a
-paired bootstrap 95% interval of [5.83x, 6.38x]. Exact byte and scale parity
-again held for all 39 matrices. This confirms the CPU packing improvement; it
-is not an inference-latency result.
+A fresh nine-pass validation on 2026-12-08 is recorded in the tracked report
+`research_results/rust_groupwise_minilm_seed20261208.json`. It measured median
+CPU packing times of 106.43 ms for NumPy and 17.30 ms for Rust: 6.15x faster
+(paired bootstrap 95% interval [5.88x, 6.29x]). Exact packed-byte and scale
+parity held across all 39 matrices. The NumPy reference is already vectorized
+native code, so this comparison is not against Python scalar loops. The speedup
+applies to this CPU packing workload only.
+
+A fresh end-to-end checkpoint comparison is recorded in
+`research_results/rust_checkpoint_compare_seed20261208.json`. One conversion
+per backend took 218.9 ms with NumPy and 115.3 ms with Rust (1.90x in this
+single pair). Checkpoint tensor contents matched; the 48-byte archive-size
+difference is the Rust backend marker. Both checkpoints loaded through the
+existing loader, and GPU embeddings exactly matched the established OpenQuant
+INT4 checkpoint. Because this is a single timing pair, treat it as an
+integration check, not an uncertainty-qualified conversion speed claim. It
+does not measure faster model inference.
 
 A separate end-to-end checkpoint creation was measured once per backend:
 0.279 s with NumPy and 0.112 s with Rust (2.49x in this one run). The output

@@ -1,0 +1,31 @@
+{
+  "status": "experimental_rust_checkpoint_end_to_end_equivalence",
+  "source_sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+  "reference_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "numpy_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "rust_archive_sha256": "3831f9f8b0bbd681df7d7fa2f1d4209a8e28ed3e8acd809b6329112299458474",
+  "numpy_manifest_sha256": "9b7e5d81298ad933659dad6f941c4207e5811d0f3c5c86a966218afa2c39259e",
+  "rust_manifest_sha256": "bdef569dd580119dfcec947775352462a632611ff60d8548622a83eff06f4644",
+  "numpy_archive_and_manifest_bytes": 14339175,
+  "rust_archive_and_manifest_bytes": 14339223,
+  "full_checkpoint_pack_wall_seconds_single_run": {
+    "numpy": 0.21887430000060704,
+    "rust": 0.1152870999994775
+  },
+  "single_run_rust_to_numpy_time_ratio": 0.5267274412718065,
+  "quantized_tensors": 39,
+  "rust_rayon_threads": 16,
+  "tensor_and_manifest_equivalence_except_backend_marker": true,
+  "loader_inventory": {
+    "linear": 37,
+    "embedding": 2
+  },
+  "device": "cuda",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "torch": "2.14.1+cu130",
+  "python": "3.12.10",
+  "gpu_embedding_exact_match_to_existing_openquant_checkpoint": true,
+  "gpu_output_max_abs_difference": 0.0,
+  "quality_metric": "Not rerun: the packed tensors are byte-identical to the NumPy checkpoint.",
+  "limitations": "End-to-end checkpoint timing is one run per backend and includes file hashing, loading and SafeTensors writing; do not treat this as an uncertainty-qualified speed claim. Repeated measurements in research_rust_groupwise.py isolate the CPU tensor packer and do not measure model inference speed. The Rust backend remains optional."
+}
