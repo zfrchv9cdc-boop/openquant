@@ -37,7 +37,7 @@ class PackedInt4Linear(nn.Module):
 
     def __init__(
         self, original, data, scales, shape, group_size, *,
-        fuse_output=False, fuse_activation_cast=False,
+        fuse_output=True, fuse_activation_cast=False,
     ):
         super().__init__()
 

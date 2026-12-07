@@ -61,6 +61,17 @@ def test_embedding_output_shape():
     assert module(ids).shape == (1, 2, 2, 65)
 
 
+def test_packed_linear_defaults_to_bias_fusion_but_not_activation_cast():
+    original = nn.Linear(8, 4, bias=True)
+    q = quantize_int4_groupwise(original.weight.detach().numpy(), 4)
+    default = PackedInt4Linear(original, q.data, q.scales, q.shape, 4)
+    legacy = PackedInt4Linear(original, q.data, q.scales, q.shape, 4,
+                              fuse_output=False)
+    assert default.fuse_output is True
+    assert default.fuse_activation_cast is False
+    assert legacy.fuse_output is False
+
+
 def test_embedding_rejects_bad_packed_size():
     _, q = make_embedding()
 

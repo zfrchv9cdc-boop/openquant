@@ -47,20 +47,20 @@ from research_fused_bias_end_to_end import (
 from research_packed_plan import tensor_bytes
 
 
-def enable_fused_io(model):
-    """Enable the experiment on every packed Linear and require full coverage."""
+def enable_fused_io(model, *, fuse_output=True, fuse_activation_cast=True):
+    """Set one fusion treatment on every packed Linear; require full coverage."""
     paths = [name for name, module in model.named_modules()
              if name and isinstance(module, PackedInt4Linear)]
     if len(paths) != 37 or len(paths) != len(set(paths)):
         raise ValueError(f"expected 37 unique packed Linear layers, found {len(paths)}")
     for name in paths:
         module = model.get_submodule(name)
-        module.fuse_output = True
-        module.fuse_activation_cast = True
+        module.fuse_output = bool(fuse_output)
+        module.fuse_activation_cast = bool(fuse_activation_cast)
     return paths
 
 
-def evaluate_fused_io_screen(results, quality_delta):
+def evaluate_fused_io_screen(results, quality_delta, candidate_name="fused_int4_io"):
     """Apply fixed latency/quality gates; missing evidence fails closed."""
     required = {(1, 16), (4, 32), (8, 64)}
     if len(results) != 3 or {tuple(row.get("shape", ())) for row in results} != required:
@@ -77,8 +77,8 @@ def evaluate_fused_io_screen(results, quality_delta):
     significant_gain = False
     for row in results:
         graphs = row.get("cuda_graph", {})
-        base, candidate = graphs.get("openquant", {}), graphs.get("fused_int4_io", {})
-        delta = row.get("graph_delta_vs_openquant", {}).get("fused_int4_io", {})
+        base, candidate = graphs.get("openquant", {}), graphs.get(candidate_name, {})
+        delta = row.get("graph_delta_vs_openquant", {}).get(candidate_name, {})
         if any(value.get("status") != "captured"
                or value.get("replay_validation", {}).get("status") != "passed"
                for value in (base, candidate)):
@@ -185,12 +185,20 @@ def main():
     openquant, counts = load_packed_model(archive)
     if counts != {"linear": 37, "embedding": 2}:
         raise ValueError(f"unexpected packed model inventory: {counts}")
-    fused = deepcopy(openquant)
-    enabled_paths = enable_fused_io(fused)
+    treatments = {}
+    for name, fuse_output, fuse_activation_cast in (
+            ("fused_bias_only", True, False),
+            ("fused_cast_only", False, True),
+            ("fused_int4_io", True, True)):
+        model = deepcopy(openquant)
+        enabled_paths = enable_fused_io(
+            model, fuse_output=fuse_output,
+            fuse_activation_cast=fuse_activation_cast)
+        treatments[name] = model
     fp32 = load_fp32_reference(source).eval()
     fp16 = load_fp32_reference(source).half().eval()
     models = {"openquant": openquant.cuda().eval(),
-              "fused_int4_io": fused.cuda().eval(),
+              **{name: model.cuda().eval() for name, model in treatments.items()},
               "fp16": fp16.cuda().eval()}
     quality_models = {"fp32": fp32.cuda().eval(), **models}
     storage = {name: tensor_bytes(model) for name, model in quality_models.items()}
@@ -200,15 +208,17 @@ def main():
     labels = [float(row["score"]) for row in rows]
     quality = {name: paired_metrics(labels, embeddings["fp32"], embeddings[name],
                                     seed=args.seed, draws=args.draws)
-               for name in ("openquant", "fused_int4_io", "fp16")}
-    quality_delta = component_correlation_deltas(
-        labels,
-        pair_scores(embeddings["openquant"]),
-        pair_scores(embeddings["fused_int4_io"]),
-        sentence_components(rows), seed=args.seed, draws=args.draws,
-    )
-    torch.testing.assert_close(embeddings["fused_int4_io"], embeddings["openquant"],
-                               rtol=1e-5, atol=1e-6)
+               for name in models}
+    components = sentence_components(rows)
+    quality_deltas = {
+        name: component_correlation_deltas(
+            labels, pair_scores(embeddings["openquant"]), pair_scores(embeddings[name]),
+            components, seed=args.seed, draws=args.draws)
+        for name in treatments
+    }
+    for name in treatments:
+        torch.testing.assert_close(embeddings[name], embeddings["openquant"],
+                                   rtol=1e-5, atol=1e-6)
 
     texts = [row["sentence1"] for row in rows]
     results = []
@@ -217,7 +227,7 @@ def main():
         batch, sequence = shape
         tokens = tokenize_shape(tokenizer, texts, batch, sequence, "cuda")
         first_calls, memory = {}, {}
-        for name in ("openquant", "fused_int4_io", "fp16"):
+        for name in models:
             output_value, wall_ms = first_call(models[name], tokens)
             first_calls[name] = {"wall_ms_including_sync_and_possible_compile": wall_ms}
             del output_value
@@ -230,7 +240,7 @@ def main():
         graphs = graph_measure_interleaved(captures, args.repeats, args.seed + number)
         deltas = {name: paired_delta_stats(graphs["openquant"]["samples_ms"],
                                            graphs[name]["samples_ms"], args.seed + number)
-                  for name in ("fused_int4_io", "fp16")
+                  for name in [*treatments, "fp16"]
                   if graphs["openquant"].get("status") == "captured"
                   and graphs[name].get("status") == "captured"}
         results.append({"shape": list(shape), "first_call": first_calls,
@@ -238,7 +248,7 @@ def main():
                         "eager_delta_vs_openquant": {
                             name: paired_delta_stats(eager["openquant"]["samples_ms"],
                                                      eager[name]["samples_ms"], args.seed + number)
-                            for name in ("fused_int4_io", "fp16")},
+                            for name in [*treatments, "fp16"]},
                         "cuda_graph": graphs, "graph_delta_vs_openquant": deltas})
         del captures
         print("completed shape", batch, sequence, flush=True)
@@ -250,6 +260,9 @@ def main():
         "archive_sha256": sha256_file(archive),
         "inventory": inventory,
         "fused_linear_paths": enabled_paths,
+        "treatments": {"fused_bias_only": {"fuse_output": True, "fuse_activation_cast": False},
+                       "fused_cast_only": {"fuse_output": False, "fuse_activation_cast": True},
+                       "fused_int4_io": {"fuse_output": True, "fuse_activation_cast": True}},
         "dataset": "sentence-transformers/stsb",
         "split": "validation",
         "dataset_revision": STSB_REVISION,
@@ -262,9 +275,12 @@ def main():
         "preflight_free_and_total_bytes": [int(free_bytes), int(total_bytes)],
         "model_tensor_storage_bytes": storage,
         "quality_vs_fp32": quality,
-        "fused_minus_openquant_task_delta": quality_delta,
+        "fused_minus_openquant_task_delta": quality_deltas,
         "results": results,
-        "exploratory_screen": evaluate_fused_io_screen(results, quality_delta),
+        "exploratory_screen": {
+            name: evaluate_fused_io_screen(results, quality_deltas[name], name)
+            for name in treatments
+        },
         "limitations": (
             "Single-session STS-B validation screen; no independent task is included. "
             "Tensor storage excludes allocator overhead. Memory measurements are per-forward "
@@ -277,7 +293,7 @@ def main():
         json.dump(report, stream, indent=2, allow_nan=False)
         stream.write("\n")
     print(json.dumps({"screen": report["exploratory_screen"],
-                      "quality_delta": quality_delta}, indent=2))
+                      "quality_delta": quality_deltas}, indent=2))
     print("Report:", output)
 
 
