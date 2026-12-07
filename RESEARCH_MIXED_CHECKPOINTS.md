@@ -72,11 +72,60 @@ The generic raw-matrix preservation option and evaluation scripts remain
 research tools only. They are not evidence that mixed precision improves
 OpenQuant's production quality–memory–latency frontier.
 
-The next evaluation must choose candidate settings using calibration data,
-then test on a dataset split that has not been inspected in these experiments.
-The mixed format should only become a user-facing capability if it improves
-task quality at a declared storage budget and does not exceed the agreed
-latency limit. A successful layer score on its own is not sufficient.
+## External replication: STS12 test
+
+I then ran the same six model variants on all 3,108 examples in the pinned
+[`mteb/sts12-sts` test split](https://huggingface.co/datasets/mteb/sts12-sts/tree/3a51344839ec620dd3b753e0945bdf6c7e37af3e).
+The data was not used by earlier OpenQuant model evaluations. The run removed
+zero exact overlaps with the 64 STS-B train calibration pairs and formed 2,063
+sentence-connected components. It used batch size 32, maximum length 64, and
+2,000 paired component-bootstrap draws.
+
+| Model | STS12 Spearman | Spearman change vs uniform INT4 (95% CI) | Pearson change vs uniform INT4 (95% CI) | Tensor storage |
+|---|---:|---:|---:|---:|
+| FP32 | 0.723708 | +0.007127 `[+0.001965, +0.012725]` | +0.009270 `[+0.005611, +0.013220]` | 90,861,056 B |
+| FP16 | 0.723636 | +0.007054 `[+0.001932, +0.012599]` | +0.009268 `[+0.005603, +0.013224]` | 45,434,624 B |
+| Uniform INT4 | 0.716582 | baseline | baseline | 14,311,520 B |
+| Pairwise planned | 0.716670 | +0.000088 `[-0.000294, +0.000491]` | -0.000048 `[-0.000305, +0.000242]` | 14,809,184 B |
+| Independent heuristic | 0.716475 | -0.000107 `[-0.000660, +0.000396]` | -0.000521 `[-0.000840, -0.000153]` | 14,809,184 B |
+| Unmeasured layer control | 0.717404 | +0.000822 `[+0.000301, +0.001338]` | +0.000615 `[+0.000250, +0.000975]` | 14,809,184 B |
+
+At equal mixed-model size, the layer chosen by the pairwise planner scored
+0.000734 Spearman below the unmeasured layer control; its paired 95% interval
+was `[-0.001332, -0.000138]`. The independent heuristic scored 0.000929
+below the control, interval `[-0.001604, -0.000295]`. On this split the
+unmeasured control itself gained a small, statistically detectable amount
+over uniform INT4, but every mixed candidate costs 497,664 extra tensor bytes
+(3.48%). The prior batch-8 CUDA Graph screen measured the control 0.020784 ms
+slower than uniform INT4; text-to-embedding timing did not resolve a change.
+The STS12 run did not repeat latency tests.
+
+This result is more informative than the earlier 100-pair BIOSSES sample: it
+shows that the current planner's selected layers do not transfer well to an
+unseen sentence-similarity dataset, while a same-size control can do slightly
+better. That is evidence against the current selection rule, not evidence for
+a breakthrough. The planner has already been explored on BIOSSES, so this is
+an external replication rather than a pristine prospective study. Dataset
+card license metadata is `unknown`; the evaluation report records the pinned
+revision, fingerprint, exact model hashes, score vectors, and bootstrap seed.
+
+## Prior-art boundary
+
+Adding low-rank factors to repair quantization error is established work. For
+example, [QERA (ICLR 2025)](https://proceedings.iclr.cc/paper_files/paper/2025/hash/21718991f6acf19a42376b5c7a8668c5-Abstract-Conference.html)
+derives an analytical reconstruction framework, while [SVDQuant (2024)](https://arxiv.org/abs/2411.05007)
+co-designs a low-rank branch with fused low-bit kernels. [ResCom (arXiv, 2026)](https://arxiv.org/abs/2610.35955)
+uses activation-rounding residuals for low-rank output correction. OpenQuant
+must not claim the correction formula itself as original. A defensible future
+contribution would have to be a measured quality–storage–latency allocator
+that selects among established choices and beats equal-cost controls.
+
+The next planner experiment must fix its candidate ranking using calibration
+data, then use a different frozen external dataset for evaluation. More tuning
+on STS12 would consume that test split. A mixed format should only become a
+user-facing feature if it improves task quality at a declared storage budget
+and stays within a measured latency limit. A layer score on its own is not
+sufficient.
 
 ## Reproduce on Windows CMD
 
@@ -98,3 +147,14 @@ cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
 The recorded local result is in the ignored runtime artifact
 `reports/research_mixed_checkpoint_eval_442_biosses_seed445.json`; the scripts
 and this decision report are the reproducible project artifacts.
+
+The external replication can be rerun with a new output name:
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+.venv\Scripts\python.exe research_mixed_sts12_eval.py --calibration-report reports\pairwise_validate_442_biosses_seed445_corrected.json --pairwise-checkpoint reports\minilm_mixed_pairwise_planned.safetensors --independent-checkpoint reports\minilm_mixed_independent_absolute_sum.safetensors --unmeasured-checkpoint reports\minilm_mixed_unmeasured_query3.safetensors --output reports\repro_mixed_sts12.json --batch-size 32 --max-length 64 --draws 2000 --seed 1207
+```
+
+The local runtime report is `reports/research_mixed_sts12_seed1209.json` and
+is not committed; it contains the per-pair model scores needed to audit the
+paired component bootstrap.
