@@ -38,8 +38,51 @@ from research_fused_embedding_benchmark import (
     ResearchFusedEmbedding, interleaved_text_request_measure, replace_embeddings,
 )
 from research_packed_plan import tensor_bytes
+from research_heldout_sts13 import load_heldout as load_sts13_heldout
+from research_heldout_sts13 import validate_frozen_audit as validate_sts13_audit
 
 
+def move_models_to_cuda_with_memory(models):
+    """Move CPU models one at a time and record incremental tensor allocation."""
+    moved = {}
+    allocated_bytes = {}
+    for name, model in models.items():
+        torch.cuda.synchronize()
+        before = torch.cuda.memory_allocated()
+        moved_model = model.cuda().eval()
+        torch.cuda.synchronize()
+        allocated_bytes[name] = int(torch.cuda.memory_allocated() - before)
+        moved[name] = moved_model
+    return moved, allocated_bytes
+
+
+def embedding_stage_operation(model, tokens):
+    """Return one BERT embedding-stage call for the supplied fixed token batch."""
+    kwargs = {key: value for key, value in tokens.items()
+              if key in ('input_ids', 'token_type_ids')}
+    return lambda: model.embeddings(**kwargs)
+
+
+def capture_embedding_stage_graph(operation, reference, min_free_bytes):
+    """Capture an embedding-only CUDA Graph and validate replay against eager."""
+    free_bytes, total_bytes = torch.cuda.mem_get_info()
+    if free_bytes < min_free_bytes:
+        return {'status': 'skipped_low_free_memory', 'free_bytes': int(free_bytes),
+                'required_free_bytes': int(min_free_bytes), 'total_bytes': int(total_bytes)}
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.inference_mode(), torch.cuda.stream(stream):
+        for _ in range(3):
+            operation()
+    torch.cuda.current_stream().wait_stream(stream)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.inference_mode(), torch.cuda.graph(graph):
+        output = operation()
+    graph.replay()
+    torch.cuda.synchronize()
+    torch.testing.assert_close(output, reference, rtol=1e-5, atol=1e-4)
+    error = (output.float() - reference.float()).abs()
 def replace_full_embeddings(model):
     base = model.embeddings
     replacement = ResearchFusedBertEmbeddings(base, trusted_indices=True).eval()
@@ -179,8 +222,9 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--source', default='models/minilm/model.safetensors')
     parser.add_argument('--archive', default='models/minilm/minilm_int4_g32.safetensors')
-    parser.add_argument('--dataset', choices=('stsb-validation', 'sickr-test'),
+    parser.add_argument('--dataset', choices=('stsb-validation', 'sickr-test', 'sts13-unseen'),
                         default='stsb-validation')
+    parser.add_argument('--sts13-audit', default='reports/research_sts13_overlap_audit_20261208.json')
     parser.add_argument('--shapes', nargs='+', default=['1x16', '4x32', '8x64'])
     parser.add_argument('--repeats', type=int, default=40)
     parser.add_argument('--text-repeats', type=int, default=25)
@@ -212,13 +256,23 @@ def main():
     source_sha = sha256_file(source)
     manifest = json.loads(archive.with_suffix('.json').read_text(encoding='utf-8-sig'))
     inventory = validate_openquant_manifest(manifest, source_sha)
+    dataset_audit = None
+    dataset_audit_sha256 = None
     if args.dataset == 'stsb-validation':
         dataset_id, dataset_revision, dataset_split = (
             'sentence-transformers/stsb', STSB_REVISION, 'validation')
-    else:
+        dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+    elif args.dataset == 'sickr-test':
         dataset_id, dataset_revision, dataset_split = (
             'mteb/sickr-sts', SICKR_REVISION, 'test')
-    dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+        dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+    else:
+        dataset_full, selected_indices, dataset_audit = load_sts13_heldout()
+        dataset_audit_sha256 = validate_sts13_audit(args.sts13_audit, dataset_audit)
+        dataset_id, dataset_revision, dataset_split = (
+            dataset_audit['dataset'], dataset_audit['revision'],
+            dataset_audit['split'] + ' (exact-overlap filtered)')
+        dataset = dataset_full.select(selected_indices)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=True)
     timing_indices = sorted(random.Random(args.seed).sample(
         range(len(dataset)), max(batch for batch, _ in shapes)))
@@ -233,13 +287,14 @@ def main():
     adapter = replace_full_embeddings(fused_full)
     fp32 = load_fp32_reference(source).eval()
     fp16 = deepcopy(fp32).half().eval()
-    models = {
-        'openquant': original.cuda().eval(),
-        'fused_lookup': lookup.cuda().eval(),
-        'fused_full_embeddings': fused_full.cuda().eval(),
-        'fp16': fp16.cuda().eval(),
-        'fp32': fp32.cuda().eval(),
+    host_models = {
+        'openquant': original,
+        'fused_lookup': lookup,
+        'fused_full_embeddings': fused_full,
+        'fp16': fp16,
+        'fp32': fp32,
     }
+    models, model_cuda_allocation_delta_bytes = move_models_to_cuda_with_memory(host_models)
     storage = {name: tensor_bytes(model) for name, model in models.items()}
     torch.cuda.reset_peak_memory_stats()
     # Keep CUDA context startup out of the per-model first-forward measurements.
@@ -298,6 +353,44 @@ def main():
             sentence_outputs['fused_full_embeddings'].float(),
             sentence_outputs['openquant'].float(), dim=1)
 
+        stage_operations = {
+            name: embedding_stage_operation(models[name], tokens)
+            for name in ('openquant', 'fused_full_embeddings')
+        }
+        stage_eager_values = eager_measure(
+            stage_operations, args.repeats, args.seed + 100 + shape_index)
+        stage_eager = {
+            name: {'median_ms': statistics.median(values),
+                   'median_bootstrap_95pct_ms': median_interval(
+                       values, args.seed + 200 + shape_index),
+                   'samples_ms': values}
+            for name, values in stage_eager_values.items()}
+        stage_eager_delta = paired_delta_stats(
+            stage_eager_values['openquant'],
+            stage_eager_values['fused_full_embeddings'],
+            args.seed + 300 + shape_index)
+        stage_references = {
+            'openquant': baseline_stage,
+            'fused_full_embeddings': candidate_stage,
+        }
+        stage_captures = {
+            name: capture_embedding_stage_graph(
+                stage_operations[name], stage_references[name],
+                args.min_free_mb * 1024 * 1024)
+            for name in stage_operations}
+        stage_graph = graph_measure_interleaved(
+            stage_captures, args.repeats, args.seed + 400 + shape_index)
+        stage_graph_delta = (
+            paired_delta_stats(
+                stage_graph['openquant']['samples_ms'],
+                stage_graph['fused_full_embeddings']['samples_ms'],
+                args.seed + 500 + shape_index)
+            if stage_graph['openquant'].get('status') == 'captured'
+            and stage_graph['fused_full_embeddings'].get('status') == 'captured'
+            else None)
+        del stage_captures
+        torch.cuda.synchronize()
+
         eager_samples = eager_measure(operations, args.repeats, args.seed + shape_index)
         captures = {
             name: capture_graph(model, tokens, args.min_free_mb * 1024 * 1024)
@@ -332,6 +425,10 @@ def main():
             'sentence_output_max_abs_error_vs_openquant': float(sentence_error.max().item()),
             'sentence_output_mean_abs_error_vs_openquant': float(sentence_error.mean().item()),
             'sentence_output_cosine_similarity_min': float(cosine.min().item()),
+            'embedding_stage_eager_cuda_event': stage_eager,
+            'embedding_stage_eager_delta_vs_openquant': stage_eager_delta,
+            'embedding_stage_cuda_graph': stage_graph,
+            'embedding_stage_graph_delta_vs_openquant': stage_graph_delta,
             'first_call_wall_ms_including_compile_if_needed': first_calls,
             'eager_cuda_event': {
                 name: {'median_ms': statistics.median(values),
@@ -349,7 +446,7 @@ def main():
         del captures
         print('completed', batch, 'x', sequence, flush=True)
 
-    # Full pinned STS-B validation quality check; fusion changes no weights.
+    # Full selected task split quality check; fusion changes no weights.
     quality_embeddings = {
         name: encode_dataset(models[name], tokenizer, dataset, 128, args.quality_batch)
         for name in ('openquant', 'fused_full_embeddings', 'fp16', 'fp32')
@@ -369,10 +466,13 @@ def main():
         'source_sha256': source_sha, 'archive_sha256': sha256_file(archive),
         'dataset': dataset_id, 'dataset_split': dataset_split,
         'dataset_revision': dataset_revision, 'dataset_fingerprint': dataset._fingerprint,
+        'dataset_overlap_audit': dataset_audit,
+        'dataset_overlap_audit_sha256': dataset_audit_sha256,
         'timing_sample_indices': timing_indices, 'seed': args.seed,
         'preflight_gpu_utilization_samples': utilization,
         'free_bytes_before_run': free_bytes, 'total_bytes': total_bytes,
         'model_tensor_storage_bytes': storage,
+        'model_cuda_allocation_delta_bytes': model_cuda_allocation_delta_bytes,
         'peak_allocated_vram_all_variants_bytes': torch.cuda.max_memory_allocated(),
         'adapter_last_dispatch': adapter.last_dispatch,
         'quality': quality, 'quality_noninferiority_margin': args.quality_margin,

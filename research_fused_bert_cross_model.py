@@ -40,12 +40,17 @@ from research_fused_bias_end_to_end import (
     tokenize_shape,
 )
 from research_fused_bert_embedding_benchmark import (
+    capture_embedding_stage_graph,
+    embedding_stage_operation,
     encode_dataset,
+    move_models_to_cuda_with_memory,
     quality_report,
     replace_full_embeddings,
     screen,
     validate_changed_token_graph,
 )
+from research_heldout_sts13 import load_heldout as load_sts13_heldout
+from research_heldout_sts13 import validate_frozen_audit as validate_sts13_audit
 from research_fused_embedding_benchmark import interleaved_text_request_measure
 from research_packed_plan import tensor_bytes
 
@@ -153,8 +158,9 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--model-id", default=MODEL_ID)
     parser.add_argument("--revision", default=MODEL_REVISION)
-    parser.add_argument("--dataset", choices=("stsb-validation", "sickr-test"),
+    parser.add_argument("--dataset", choices=("stsb-validation", "sickr-test", "sts13-unseen"),
                         default="stsb-validation")
+    parser.add_argument("--sts13-audit", default="reports/research_sts13_overlap_audit.json")
     parser.add_argument("--group-size", type=int, default=32)
     parser.add_argument("--shapes", nargs="+", default=["1x16", "4x32", "8x64"])
     parser.add_argument("--repeats", type=int, default=40)
@@ -216,24 +222,35 @@ def main():
     adapter = replace_full_embeddings(fused)
     fp16 = deepcopy(source_model).half().eval()
 
-    models = {
-        "openquant": quantized.cuda().eval(),
-        "fused_full_embeddings": fused.cuda().eval(),
-        "fp16": fp16.cuda().eval(),
-        "fp32": source_model.cuda().eval(),
+    host_models = {
+        "openquant": quantized,
+        "fused_full_embeddings": fused,
+        "fp16": fp16,
+        "fp32": source_model,
     }
+    models, model_cuda_allocation_delta_bytes = move_models_to_cuda_with_memory(host_models)
     storage = {name: tensor_bytes(model) for name, model in models.items()}
     torch.cuda.reset_peak_memory_stats()
     torch.empty(1, device="cuda")
     torch.cuda.synchronize()
 
+    dataset_audit = None
+    dataset_audit_sha256 = None
     if args.dataset == "stsb-validation":
         dataset_id, dataset_revision, dataset_split = (
             "sentence-transformers/stsb", STSB_REVISION, "validation")
-    else:
+        dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+    elif args.dataset == "sickr-test":
         dataset_id, dataset_revision, dataset_split = (
             "mteb/sickr-sts", SICKR_REVISION, "test")
-    dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+        dataset = load_dataset(dataset_id, revision=dataset_revision, split=dataset_split)
+    else:
+        dataset_full, selected_indices, dataset_audit = load_sts13_heldout()
+        dataset_audit_sha256 = validate_sts13_audit(args.sts13_audit, dataset_audit)
+        dataset_id, dataset_revision, dataset_split = (
+            dataset_audit["dataset"], dataset_audit["revision"],
+            dataset_audit["split"] + " (exact-overlap filtered)")
+        dataset = dataset_full.select(selected_indices)
     timing_indices = sorted(random.Random(args.seed).sample(
         range(len(dataset)), max(batch for batch, _ in shapes)))
     timing_texts = [dataset[index]["sentence1"] for index in timing_indices]
@@ -274,6 +291,47 @@ def main():
             embeddings["fused_full_embeddings"].float(),
             embeddings["openquant"].float(), dim=1)
 
+        stage_operations = {
+            name: embedding_stage_operation(models[name], tokens)
+            for name in ("openquant", "fused_full_embeddings")
+        }
+        stage_eager_values = eager_measure(
+            stage_operations, args.repeats, args.seed + 100 + shape_index)
+        stage_eager = {
+            name: {"median_ms": statistics.median(values),
+                   "median_bootstrap_95pct_ms": median_interval(
+                       values, args.seed + 200 + shape_index),
+                   "samples_ms": values}
+            for name, values in stage_eager_values.items()
+        }
+        stage_eager_delta = paired_delta_stats(
+            stage_eager_values["openquant"],
+            stage_eager_values["fused_full_embeddings"],
+            args.seed + 300 + shape_index)
+        stage_references = {
+            "openquant": baseline_stage,
+            "fused_full_embeddings": fused_stage,
+        }
+        stage_captures = {
+            name: capture_embedding_stage_graph(
+                stage_operations[name], stage_references[name],
+                args.min_free_mb * 1024 * 1024)
+            for name in stage_operations
+        }
+        stage_graph = graph_measure_interleaved(
+            stage_captures, args.repeats, args.seed + 400 + shape_index)
+        stage_graph_delta = (
+            paired_delta_stats(
+                stage_graph["openquant"]["samples_ms"],
+                stage_graph["fused_full_embeddings"]["samples_ms"],
+                args.seed + 500 + shape_index)
+            if stage_graph["openquant"].get("status") == "captured"
+            and stage_graph["fused_full_embeddings"].get("status") == "captured"
+            else None
+        )
+        del stage_captures
+        torch.cuda.synchronize()
+
         eager = eager_measure(operations, args.repeats, args.seed + shape_index)
         captures = {
             name: capture_graph(model, tokens, args.min_free_mb * 1024 * 1024)
@@ -305,6 +363,10 @@ def main():
             "sentence_output_max_abs_error_vs_openquant": float(sentence_error.max().item()),
             "sentence_output_mean_abs_error": float(sentence_error.mean().item()),
             "sentence_output_cosine_similarity_min": float(cosine.min().item()),
+            "embedding_stage_eager_cuda_event": stage_eager,
+            "embedding_stage_eager_delta_vs_openquant": stage_eager_delta,
+            "embedding_stage_cuda_graph": stage_graph,
+            "embedding_stage_graph_delta_vs_openquant": stage_graph_delta,
             "first_call_wall_ms_including_compile_if_needed": first_call_ms,
             "eager_cuda_event": {
                 name: {"median_ms": statistics.median(values),
@@ -358,11 +420,14 @@ def main():
             "inventory": inventory,
             "cpu_in_memory_conversion_seconds": conversion_seconds,
             "model_tensor_storage_bytes": storage,
+            "model_cuda_allocation_delta_bytes": model_cuda_allocation_delta_bytes,
         },
         "dataset": dataset_id,
         "dataset_split": dataset_split,
         "dataset_revision": dataset_revision,
         "dataset_fingerprint": dataset._fingerprint,
+        "dataset_overlap_audit": dataset_audit,
+        "dataset_overlap_audit_sha256": dataset_audit_sha256,
         "gpu": torch.cuda.get_device_name(),
         "torch": torch.__version__,
         "triton": triton.__version__,

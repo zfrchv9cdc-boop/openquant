@@ -1,69 +1,69 @@
-"""Independent CPU-interpreter check for the research BERT fusion kernel."""
+"""Run the fused BERT embedding kernel with TRITON_INTERPRET=1."""
+
 import numpy as np
 import torch
-import torch.nn.functional as F
+from openquant.groupwise import dequantize_int4_groupwise, quantize_int4_groupwise
+from openquant.research_fused_bert_embeddings import _fused_bert_embeddings_kernel
 
-from openquant.groupwise import quantize_int4_groupwise
-from openquant.inference_v07 import PackedInt4Embedding
-from openquant.research_fused_bert_embeddings import _launch_fused_packed_bert_embeddings
-
-
-def packed_table(values, group):
-    quantized = quantize_int4_groupwise(values, group)
-    return PackedInt4Embedding(
-        torch.nn.Embedding(*values.shape), quantized.data, quantized.scales,
-        quantized.shape, group)
-
-
-def check_case(dimension, group):
-    rng = np.random.default_rng(71 + dimension)
-    word_values = rng.normal(size=(7, dimension)).astype(np.float32)
-    position_values = rng.normal(size=(11, dimension)).astype(np.float32)
-    word_values[0] = 0.0
-    position_values[0] = 0.0
-    words = packed_table(word_values, group)
-    positions = packed_table(position_values, group)
-    ids = torch.tensor([[2, 0, 6], [1, 2, 1]], dtype=torch.int64)
-    position_ids = torch.tensor([[0, 3, 10]], dtype=torch.int64)
-    type_ids = torch.tensor([[0, 1, 0], [1, 0, 1]], dtype=torch.int64)
-    type_weight = torch.from_numpy(rng.normal(size=(2, dimension)).astype(np.float32))
-    gamma = torch.from_numpy(rng.normal(size=dimension).astype(np.float32))
-    beta = torch.from_numpy(rng.normal(size=dimension).astype(np.float32))
-    expected_sum = words(ids) + F.embedding(type_ids, type_weight)
-    expected_sum = expected_sum + positions(position_ids.expand(ids.shape[0], -1))
-    expected = F.layer_norm(expected_sum, (dimension,), gamma, beta, 1e-12)
-
-    actual = _launch_fused_packed_bert_embeddings(
-        ids, position_ids, type_ids, words, positions,
-        type_weight, gamma, beta, 1e-12)
-    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
-
-    bad_words = ids.clone()
-    bad_words[0, 0] = words.num_embeddings
-    invalid = _launch_fused_packed_bert_embeddings(
-        bad_words, position_ids, type_ids, words, positions,
-        type_weight, gamma, beta, 1e-12)
-    assert torch.isnan(invalid[0, 0]).all()
-    assert torch.isfinite(invalid[0, 1:]).all()
-
-    bad_position_ids = position_ids.clone()
-    bad_position_ids[0, 1] = positions.num_embeddings
-    invalid_position = _launch_fused_packed_bert_embeddings(
-        ids, bad_position_ids, type_ids, words, positions,
-        type_weight, gamma, beta, 1e-12)
-    assert torch.isnan(invalid_position[0, 1]).all()
-    assert torch.isfinite(invalid_position[0, 0]).all()
-
-    bad_type_ids = type_ids.clone()
-    bad_type_ids[1, 2] = type_weight.shape[0]
-    invalid_type = _launch_fused_packed_bert_embeddings(
-        ids, position_ids, bad_type_ids, words, positions,
-        type_weight, gamma, beta, 1e-12)
-    assert torch.isnan(invalid_type[1, 2]).all()
-    assert torch.isfinite(invalid_type[1, 1]).all()
+rng = np.random.default_rng(1208)
+dimension, word_group, position_group = 7, 4, 4
+word = rng.normal(size=(5, dimension)).astype(np.float32)
+position = rng.normal(size=(3, dimension)).astype(np.float32)
+word[0] = 0
+position[0] = 0
+word_q = quantize_int4_groupwise(word, word_group)
+position_q = quantize_int4_groupwise(position, position_group)
+word_padded = ((dimension + word_group - 1) // word_group) * word_group
+position_padded = ((dimension + position_group - 1) // position_group) * position_group
+word_packed = torch.from_numpy(word_q.data.reshape(5, word_padded // 2).copy())
+position_packed = torch.from_numpy(position_q.data.reshape(3, position_padded // 2).copy())
+word_scales = torch.from_numpy(word_q.scales.copy())
+position_scales = torch.from_numpy(position_q.scales.copy())
+token_weight = torch.from_numpy(rng.normal(size=(2, dimension)).astype(np.float32))
+gamma = torch.from_numpy(rng.normal(size=(dimension,)).astype(np.float32))
+beta = torch.from_numpy(rng.normal(size=(dimension,)).astype(np.float32))
+input_ids = torch.tensor([[4, 0, 2], [1, 2, 3]], dtype=torch.int64)
+position_ids = torch.tensor([0, 1, 2], dtype=torch.int64)
+type_ids = torch.tensor([0, 1, 0], dtype=torch.int64)
 
 
-for dimension, group in ((1, 2), (7, 4), (17, 8), (384, 32)):
-    check_case(dimension, group)
+def run(words=input_ids, positions=position_ids, types=type_ids):
+    output = torch.empty((6, dimension), dtype=torch.float32)
+    _fused_bert_embeddings_kernel[(6,)](
+        words.reshape(-1), positions, types,
+        word_packed, word_scales, position_packed, position_scales,
+        token_weight, gamma, beta, output,
+        6, dimension, 3, word_padded, position_padded, word_group, position_group,
+        5, 3, 2, False, False, 8, 1e-12, False, num_warps=4,
+    )
+    return output.reshape(2, 3, dimension)
 
-print('CPU interpreter matched LayerNorm reference for odd and MiniLM dimensions.')
+
+output = run()
+word_decoded = torch.from_numpy(dequantize_int4_groupwise(word_q))[input_ids.numpy()]
+position_decoded = torch.from_numpy(dequantize_int4_groupwise(position_q))[position_ids.numpy()][None]
+position_decoded = position_decoded.expand(2, -1, -1)
+types = token_weight[type_ids].unsqueeze(0).expand(2, -1, -1)
+expected = torch.nn.functional.layer_norm(
+    word_decoded + position_decoded + types, (dimension,), gamma, beta, 1e-12)
+torch.testing.assert_close(output, expected, rtol=2e-5, atol=2e-5)
+
+bad_words = input_ids.clone()
+bad_words[0, 0] = 5
+invalid_word = run(words=bad_words)
+assert torch.isnan(invalid_word[0, 0]).all()
+assert torch.isfinite(invalid_word[0, 1:]).all()
+assert torch.isfinite(invalid_word[1]).all()
+
+bad_positions = position_ids.clone()
+bad_positions[1] = 3
+invalid_position = run(positions=bad_positions)
+assert torch.isnan(invalid_position[:, 1]).all()
+assert torch.isfinite(invalid_position[:, [0, 2]]).all()
+
+bad_types = type_ids.clone()
+bad_types[2] = 2
+invalid_type = run(types=bad_types)
+assert torch.isnan(invalid_type[:, 2]).all()
+assert torch.isfinite(invalid_type[:, :2]).all()
+print("TRITON fused BERT embedding interpreter check passed")

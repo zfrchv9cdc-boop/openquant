@@ -293,3 +293,164 @@ git diff --cached --check
 git commit -m "Add opt-in fused embedding loader path"
 git push origin development/v0.7
 ```
+
+## Score-blind STS13 and per-stage profiling (2026-12-08)
+
+The research runner now checks a pinned STS13 test split after removing exact
+sentence matches against the STS-B train/validation/test, SICK-R test, STS12
+test, and BIOSSES test splits that had already been used in this repository.
+The source is [`mteb/sts13-sts`](https://huggingface.co/datasets/mteb/sts13-sts),
+revision `7e90230a92c190f1bf69ae9002b8cea547a64cca`. Matching casefolds text
+and collapses whitespace. It retained 794 of 1,500 pairs and excluded 706.
+The exact index list, source fingerprints, exclusion provenance, and index hash
+are frozen in [the audit record](research_results/sts13_overlap_audit_20261208.json).
+
+This filtering only removes exact text overlap. It cannot rule out paraphrases,
+benchmark contamination, or model pretraining exposure, so the test is useful
+as a fresh check against our known evaluation rows but is not a claim of full
+statistical or training-data independence.
+
+### What the pinned-model experiment measured
+
+Both models used the same OpenQuant INT4 weights in the baseline and fused
+variants. The fused path joins packed word and position table decoding, token
+type addition, and BERT embedding LayerNorm into one Triton program per token
+row. The runner now reports that stage separately from the full encoder and
+from synchronous text-to-CPU-output requests. Each of the three seeded runs per
+model uses 40 interleaved CUDA Graph replay samples per shape, 25 interleaved
+request samples per shape, and 2,000 connected-sentence-component bootstrap
+draws for the task-score interval. The separate embedding-stage timing was
+added to the latest seed for each model; earlier timing seeds cover the full
+encoder and request paths. All runs used one RTX 5060 Ti, so this is not a
+multi-device performance claim.
+
+| Model | Shape | Full-encoder graph, OpenQuant → fused | Reduction | Text-to-CPU request, OpenQuant → fused | Reduction |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MiniLM-L3 | 1×16 | 0.378 → 0.312 ms | 17.3% | 4.737 → 4.165 ms | 12.1% |
+| MiniLM-L3 | 4×32 | 0.400 → 0.368 ms | 7.8% | 4.946 → 4.381 ms | 11.4% |
+| MiniLM-L3 | 8×64 | 0.635 → 0.600 ms | 5.5% | 5.237 → 4.602 ms | 12.1% |
+| MiniLM-L6 | 1×16 | 0.695 → 0.605 ms | 12.8% | 7.258 → 6.667 ms | 8.1% |
+| MiniLM-L6 | 4×32 | 0.738 → 0.708 ms | 4.0% | 7.688 → 7.191 ms | 6.5% |
+| MiniLM-L6 | 8×64 | 1.189 → 1.156 ms | 2.7% | 7.562 → 6.968 ms | 7.9% |
+
+The text request includes tokenization, host-to-device transfer, the encoder,
+synchronization, and copying the embedding result back to the CPU. Its derived
+texts-per-second value is single-request batch throughput, not concurrent
+server saturation. In the latest L6 seed's 4×32 text request, the paired
+latency interval includes zero; that single run does not establish a clear
+request-time gain. The
+full-encoder graph at L6 1×16 does show a greater-than-10% reduction with a
+negative paired interval. No tested shape regressed by more than 5% in the
+screen.
+
+The isolated embedding stage is where most of the local gain occurs:
+
+| Model | Shape | Embedding-stage graph, OpenQuant → fused | Reduction |
+| --- | --- | ---: | ---: |
+| MiniLM-L3 | 1×16 | 0.0584 → 0.0042 ms | 92.8% |
+| MiniLM-L3 | 4×32 | 0.0403 → 0.0043 ms | 89.4% |
+| MiniLM-L3 | 8×64 | 0.0466 → 0.0057 ms | 87.8% |
+| MiniLM-L6 | 1×16 | 0.0575 → 0.0036 ms | 93.8% |
+| MiniLM-L6 | 4×32 | 0.0409 → 0.0044 ms | 89.3% |
+| MiniLM-L6 | 8×64 | 0.0466 → 0.0057 ms | 87.8% |
+
+Those large kernel-stage percentages do not become equally large model gains:
+the rest of BERT still runs its existing layers, so the embedding stage is only
+part of end-to-end inference. This is why the full-encoder and request results
+are the relevant product measures.
+
+On the 794 filtered STS13 pairs, L3 Spearman was `0.79412710` for OpenQuant and
+`0.79413202` for fused; the paired component-bootstrap delta was `+0.00000492`
+with 95% interval `[0.00000000, 0.00003152]`. L6 Spearman was `0.80445950`
+and `0.80446016`, with paired interval for the delta
+`[-0.00006646, 0.00006574]`. These values support no detected quality loss
+within the declared `0.002` non-inferiority margin. They do not establish a
+semantic-quality improvement. Maximum stage and sentence-output errors passed
+the benchmark's `1e-4` absolute-error limit, and minimum sentence cosine passed
+the `0.999999` gate.
+
+### Storage and the allocator caveat
+
+The registered model tensor storage is unchanged by fusion: 10,933,856 bytes
+for L3 and 14,311,520 bytes for L6. The report also records actual allocated
+and peak allocated VRAM while the tested variants are resident; those peaks
+cover the entire comparison set, not one candidate model. In L6, moving models
+one after another in a shared process produced an extra 459,776 allocated
+bytes on whichever fused variant was moved after the baseline models. Moving
+each variant first in an isolated check gave the same 14,311,936-byte CUDA
+allocation for all three INT4 variants. The extra shared-process allocation was
+not visible as a model tensor and has not been attributed to the fused model,
+so this report does not count it as a memory saving or a model overhead. The
+allocation field in the raw JSON should be read with that ordering caveat.
+
+The reproducible raw benchmark reports are [MiniLM-L3](research_results/sts13_fused_bert_minilm_l3_stage_seed20261212.json)
+and [MiniLM-L6](research_results/sts13_fused_bert_minilm_l6_stage_seed20261213.json).
+The earlier L3/L6 seeds remain available in the same folder; these additional
+runs expose stage-level graph timings and the memory-order caveat explicitly.
+
+### Three-seed latency stability
+
+I combined all three run reports per model with a hierarchical bootstrap: each
+draw resamples the three run seeds, then resamples paired timing deltas inside
+each selected run. That preserves baseline/candidate pairing and gives each run
+equal weight. The interval is descriptive because there are only three distinct
+run seeds. All 18 full-encoder comparisons and all 18 request comparisons have
+a lower candidate median; the combined 95% intervals are below zero for every
+listed metric and shape.
+
+| Model | Shape | Full-encoder graph reduction, median across seeds | Paired graph delta, hierarchical 95% interval | Request reduction, median across seeds | Paired request delta, hierarchical 95% interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MiniLM-L3 | 1×16 | 15.91% | −0.0604 ms [−0.0638, −0.0565] | 13.50% | −0.5232 ms [−0.6699, −0.4082] |
+| MiniLM-L3 | 4×32 | 7.80% | −0.0319 ms [−0.0338, −0.0296] | 11.43% | −0.5930 ms [−0.8107, −0.3590] |
+| MiniLM-L3 | 8×64 | 5.49% | −0.0349 ms [−0.0370, −0.0336] | 11.04% | −0.4683 ms [−0.6102, −0.4086] |
+| MiniLM-L6 | 1×16 | 9.43% | −0.0623 ms [−0.0639, −0.0587] | 8.14% | −0.4967 ms [−1.5921, −0.3004] |
+| MiniLM-L6 | 4×32 | 4.23% | −0.0307 ms [−0.0330, −0.0293] | 6.47% | −0.4928 ms [−0.9280, −0.2584] |
+| MiniLM-L6 | 8×64 | 2.92% | −0.0344 ms [−0.0357, −0.0322] | 5.92% | −0.5493 ms [−0.7214, −0.4124] |
+
+The L6 1×16 request interval is wider because the first seed's request medians
+were substantially slower for both variants; the candidate still improved in
+all three seeds, but its gain ranged from 6.76% to 14.28%. Across-seed median
+reductions for L6 remain below the L3 values. This supports a repeatable,
+modest systems win on these two BERT models, not the 30% target and not proof of
+quality or speed on other architectures.
+
+The aggregation script records every input report hash and emits the full
+intervals in [the multi-seed summary](research_results/sts13_fused_bert_multiseed_summary.json).
+It refuses to combine mismatched models, dataset revisions, overlap audits,
+or timing shapes.
+
+### Decision and boundary
+
+This is a small, measured latency improvement for this fused BERT embedding
+path on two related MiniLM sizes, with no detected quality loss and unchanged
+registered model tensor storage. The L3 end-to-end request gain is around
+11–12%; L6 is smaller and mixed by shape. The embedding-only speedup is not an
+end-to-end speedup. Fusing lookup and normalization is established systems
+practice (for example, [ONNX Runtime's BERT graph optimizations](https://onnxruntime.ai/docs/performance/model-optimizations/graph-optimizations.html));
+these measurements do not establish a new quantization algorithm, broad
+hardware advantage, or worldwide breakthrough. The kernel remains experimental
+and opt-in, and production loading has not changed.
+
+### Validation and reproduction
+
+The complete repository test run after the code changes passed **519 tests**
+with **15 skipped**. The opt-in CUDA correctness and graph tests passed **7/7**.
+The CUDA test switch is deliberate because it allocates GPU memory. The exact
+overlap-filter audit and benchmark can be reproduced with fresh output paths:
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+.venv\Scripts\python.exe -m pytest tests\test_research_heldout_sts13.py tests\test_research_fused_bert_embeddings.py -q
+cmd /c "set OPENQUANT_RUN_GPU_RESEARCH=1&& .venv\Scripts\python.exe -m pytest tests\test_research_fused_bert_embeddings.py -q"
+.venv\Scripts\python.exe research_heldout_sts13.py --output reports\research_sts13_overlap_audit_reproduction.json
+.venv\Scripts\python.exe research_fused_bert_cross_model.py --dataset sts13-unseen --sts13-audit research_results\sts13_overlap_audit_20261208.json --model-id sentence-transformers/paraphrase-MiniLM-L3-v2 --revision 4ca70771034acceecb2e72475f72050fcdde4ddc --output reports\l3_sts13_reproduction.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 2000 --seed 20261214
+.venv\Scripts\python.exe research_fused_bert_embedding_benchmark.py --dataset sts13-unseen --sts13-audit research_results\sts13_overlap_audit_20261208.json --output reports\l6_sts13_reproduction.json --repeats 40 --text-repeats 25 --quality-batch 32 --quality-draws 2000 --seed 20261215
+.venv\Scripts\python.exe research_summarize_fused_bert_multiseed.py --reports research_results\sts13_fused_bert_minilm_l3_seed20261208.json research_results\sts13_fused_bert_minilm_l3_seed20261209.json research_results\sts13_fused_bert_minilm_l3_stage_seed20261212.json research_results\sts13_fused_bert_minilm_l6_seed20261210.json research_results\sts13_fused_bert_minilm_l6_seed20261211.json research_results\sts13_fused_bert_minilm_l6_stage_seed20261213.json --output reports\sts13_multiseed_summary_reproduction.json --seed 20261216 --bootstrap-draws 10000
+.venv\Scripts\python.exe -m pytest -q
+```
+
+The L3 command requires the pinned model snapshot to already be cached, as in
+the model-cache command above. The L6 command uses this checkout's pinned
+MiniLM source checkpoint and INT4 archive. Both runners refuse to overwrite an
+existing output report and stop when their GPU-utilization or free-memory
+preflight gate fails.

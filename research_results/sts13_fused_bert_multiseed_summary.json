@@ -1,0 +1,536 @@
+{
+  "status": "descriptive_multiseed_research_summary",
+  "meaning": "hierarchical summary of these pinned MiniLM/STS13 runs only; not a general performance claim",
+  "bootstrap": {
+    "method": "resample run seeds, then paired latency trial deltas within each selected seed",
+    "draws": 10000,
+    "seed": 20261216,
+    "interval": "percentile 95 percent"
+  },
+  "models": [
+    {
+      "model_id": "sentence-transformers/all-MiniLM-L6-v2",
+      "model_revision": "local-source-sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+      "dataset": "mteb/sts13-sts",
+      "dataset_revision": "7e90230a92c190f1bf69ae9002b8cea547a64cca",
+      "overlap_audit_sha256": "0df9bebb77b98b12fb6e96c4f00e378efaafe6361c003b620f6fbd5050891f39",
+      "seeds": [
+        20261210,
+        20261211,
+        20261213
+      ],
+      "reports": [
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l6_seed20261210.json",
+          "sha256": "c08df83e2a2fa722ebf7a1ce5f2a16e478bede33b4e845de38d580218d0a6184"
+        },
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l6_seed20261211.json",
+          "sha256": "0fb393c2f2d59a4d5186833d15df917acc216f7cb69a571fa7348fa53f06a557"
+        },
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l6_stage_seed20261213.json",
+          "sha256": "b6bf818960ff4761076fa1dbac9cd856dfc9610aec988823c884bce8f4114ff0"
+        }
+      ],
+      "shapes": [
+        {
+          "shape": [
+            1,
+            16
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.062271952629089355,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.06390398740768433,
+                -0.05868798494338989
+              ],
+              "median_latency_reduction_percent_across_seeds": 9.426153038752982,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 9.259748830064407,
+                "20261211": 9.426153038752982,
+                "20261213": 12.844898560313167
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.4966999999851396,
+              "hierarchical_bootstrap_95pct_ms": [
+                -1.592100000038954,
+                -0.3004000000146334
+              ],
+              "median_latency_reduction_percent_across_seeds": 8.140432099513607,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 14.28199000652689,
+                "20261211": 6.76401288806312,
+                "20261213": 8.140432099513607
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261210": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.808201796830171e-05,
+                6.541253099828773e-05
+              ]
+            },
+            "20261211": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.105055387952419e-05,
+                5.864440324540586e-05
+              ]
+            },
+            "20261213": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.645967221278748e-05,
+                6.574377837864908e-05
+              ]
+            }
+          }
+        },
+        {
+          "shape": [
+            4,
+            32
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.03068801760673523,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.032992005348205566,
+                -0.029344022274017334
+              ],
+              "median_latency_reduction_percent_across_seeds": 4.228590072660998,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 4.302008290745829,
+                "20261211": 4.228590072660998,
+                "20261213": 4.004771796289786
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.4927999999608801,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.9280000001581357,
+                -0.2584000001206732
+              ],
+              "median_latency_reduction_percent_across_seeds": 6.468690652817754,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 3.581047510834623,
+                "20261211": 10.493568893416494,
+                "20261213": 6.468690652817754
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261210": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.808201796830171e-05,
+                6.541253099828773e-05
+              ]
+            },
+            "20261211": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.105055387952419e-05,
+                5.864440324540586e-05
+              ]
+            },
+            "20261213": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.645967221278748e-05,
+                6.574377837864908e-05
+              ]
+            }
+          }
+        },
+        {
+          "shape": [
+            8,
+            64
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.03443193435668945,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.03571200370788574,
+                -0.03217601776123047
+              ],
+              "median_latency_reduction_percent_across_seeds": 2.9177122635257513,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 2.9177122635257513,
+                "20261211": 2.9206237161032877,
+                "20261213": 2.7189293724199204
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.5492999999887616,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.7214000002022658,
+                -0.41239999995923426
+              ],
+              "median_latency_reduction_percent_across_seeds": 5.921016966932669,
+              "latency_reduction_percent_by_seed": {
+                "20261210": 5.307591536133815,
+                "20261211": 5.921016966932669,
+                "20261213": 7.855584210629929
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261210": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.808201796830171e-05,
+                6.541253099828773e-05
+              ]
+            },
+            "20261211": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.105055387952419e-05,
+                5.864440324540586e-05
+              ]
+            },
+            "20261213": {
+              "baseline_task_spearman": 0.8044595034272738,
+              "candidate_task_spearman": 0.8044601634869993,
+              "delta": 6.600597255435048e-07,
+              "component_bootstrap_95pct": [
+                -6.645967221278748e-05,
+                6.574377837864908e-05
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "model_id": "sentence-transformers/paraphrase-MiniLM-L3-v2",
+      "model_revision": "4ca70771034acceecb2e72475f72050fcdde4ddc",
+      "dataset": "mteb/sts13-sts",
+      "dataset_revision": "7e90230a92c190f1bf69ae9002b8cea547a64cca",
+      "overlap_audit_sha256": "0df9bebb77b98b12fb6e96c4f00e378efaafe6361c003b620f6fbd5050891f39",
+      "seeds": [
+        20261208,
+        20261209,
+        20261212
+      ],
+      "reports": [
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l3_seed20261208.json",
+          "sha256": "8be924bfa886ad667c7ebab31a264d7cbea1f422211dce2a8401dcd4c2e59076"
+        },
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l3_seed20261209.json",
+          "sha256": "7ea561c39af282afc5a10bccaec85a5380ac38864868cb823866511270e528cf"
+        },
+        {
+          "path": "research_results\\sts13_fused_bert_minilm_l3_stage_seed20261212.json",
+          "sha256": "f1270d4d8f912b0df1a2e2afb5017c32a9ca03dd405c4e451ced218b9da2bc51"
+        }
+      ],
+      "shapes": [
+        {
+          "shape": [
+            1,
+            16
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.06035199761390686,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.06380799412727356,
+                -0.05646398663520813
+              ],
+              "median_latency_reduction_percent_across_seeds": 15.910941416051362,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 15.910941416051362,
+                "20261209": 15.805547541342492,
+                "20261212": 17.34892746750356
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.5232000000887638,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.6699000001617605,
+                -0.4081999999243635
+              ],
+              "median_latency_reduction_percent_across_seeds": 13.501989029409456,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 13.501989029409456,
+                "20261209": 13.845802922266682,
+                "20261212": 12.059283033845114
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261208": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.541261381606857e-05
+              ]
+            },
+            "20261209": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.0476468685405804e-05
+              ]
+            },
+            "20261212": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.1517176127332496e-05
+              ]
+            }
+          }
+        },
+        {
+          "shape": [
+            4,
+            32
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.03188800811767578,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.033807992935180664,
+                -0.029632002115249634
+              ],
+              "median_latency_reduction_percent_across_seeds": 7.8016739786064715,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 7.576733265421442,
+                "20261209": 8.150721173702124,
+                "20261212": 7.8016739786064715
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.5929999999807478,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.8106999999881737,
+                -0.35899999988942
+              ],
+              "median_latency_reduction_percent_across_seeds": 11.429900114253378,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 16.287357759563072,
+                "20261209": 8.276376025307286,
+                "20261212": 11.429900114253378
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261208": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.541261381606857e-05
+              ]
+            },
+            "20261209": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.0476468685405804e-05
+              ]
+            },
+            "20261212": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.1517176127332496e-05
+              ]
+            }
+          }
+        },
+        {
+          "shape": [
+            8,
+            64
+          ],
+          "timing": {
+            "full_encoder_cuda_graph": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.03488004207611084,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.03702402114868164,
+                -0.033631980419158936
+              ],
+              "median_latency_reduction_percent_across_seeds": 5.485561777879444,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 5.403562529423656,
+                "20261209": 5.5946541120294295,
+                "20261212": 5.485561777879444
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                40,
+                40,
+                40
+              ]
+            },
+            "text_to_cpu_request": {
+              "paired_delta_direction": "candidate_minus_openquant_ms",
+              "median_paired_delta_ms": -0.4682999999658932,
+              "hierarchical_bootstrap_95pct_ms": [
+                -0.6101999999827967,
+                -0.4086000000143031
+              ],
+              "median_latency_reduction_percent_across_seeds": 11.035479792518888,
+              "latency_reduction_percent_by_seed": {
+                "20261208": 9.176163584204078,
+                "20261209": 11.035479792518888,
+                "20261212": 12.12838676460144
+              },
+              "all_seed_medians_faster": true,
+              "paired_samples_per_seed": [
+                25,
+                25,
+                25
+              ]
+            }
+          },
+          "task_quality_by_seed": {
+            "20261208": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.541261381606857e-05
+              ]
+            },
+            "20261209": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.0476468685405804e-05
+              ]
+            },
+            "20261212": {
+              "baseline_task_spearman": 0.7941270965006005,
+              "candidate_task_spearman": 0.7941320169458265,
+              "delta": 4.920445225931047e-06,
+              "component_bootstrap_95pct": [
+                0.0,
+                3.1517176127332496e-05
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "Only three run seeds per model are currently included.",
+    "The two models share the BERT architecture and were tested on one GPU.",
+    "The frozen filter removes exact sentence matches only; paraphrases and pretraining exposure remain possible.",
+    "Latency reductions are not a claim of a new quantization algorithm or production deployment."
+  ]
+}
