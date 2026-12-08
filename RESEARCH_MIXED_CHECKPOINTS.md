@@ -158,3 +158,42 @@ cd /d C:\Users\ahaya\OpenQuant
 The local runtime report is `reports/research_mixed_sts12_seed1209.json` and
 is not committed; it contains the per-pair model scores needed to audit the
 paired component bootstrap.
+
+## Full packed-checkpoint validation on filtered STS13
+
+The dense-layer proxy had suggested that retaining encoder.layer.0.intermediate.dense was a better choice than retaining the equal-size encoder.layer.5.intermediate.dense. This follow-up packed both alternatives with the existing Rust groupwise packer, loaded them through OpenQuant's real checkpoint loader, and ran the entire MiniLM model. The comparison included FP32, FP16, uniform group-32 INT4, the planner-selected mixed checkpoint, and a same-storage layer-swap control.
+
+The task set was the frozen mteb/sts13-sts test split at revision 7e90230a92c190f1bf69ae9002b8cea547a64cca, after the project's exact normalized-sentence overlap filter. It contained 794 pairs in 585 connected sentence components. Confidence intervals use 2,000 component-bootstrap draws. The filtered STS13 set was already examined in previous dense-intervention planner evaluations, so this packed-checkpoint run is a follow-up on the same task set, not an untouched holdout or independent confirmation. The report stores the labels and per-pair scores for every variant at research_results/mixed_budget_sts13_realmodel_seed20261218_paired_scores.json; a first same-seed run is preserved at research_results/mixed_budget_sts13_realmodel_seed20261218.json. The second invocation reproduced all quality metrics exactly. Its timing measurements are a repeat of the same run protocol, not an independent dataset or seed replication.
+
+| Variant | STS13 Spearman | Cosine-score MAE vs FP32 | Model tensor bytes | Peak PyTorch allocated bytes | CUDA Graph 8x64 median |
+|---|---:|---:|---:|---:|---:|
+| FP32 | 0.799055 | 0.000000 | 90,861,056 | 136,750,592 | 2.1049 ms |
+| FP16 | 0.799040 | 0.000174 | 45,434,624 | 85,460,480 | 0.9813 ms |
+| Uniform INT4 | 0.803398 | 0.023653 | 14,311,520 | 59,677,184 | 1.1914 ms |
+| Planner-selected mixed | 0.803684 | 0.022659 | 16,302,176 | 61,944,320 | 1.2177 ms |
+| Equal-byte layer swap | 0.802825 | 0.023512 | 16,302,176 | 61,944,320 | 1.2173 ms |
+
+### What the data says
+
+At the same mixed-checkpoint size, the planner-selected matrix lowered cosine-score MAE by 0.000853 versus the layer-swap control (component-bootstrap 95% CI [-0.001423, -0.000298]). It also lowered MAE by 0.000994 versus uniform INT4 (95% CI [-0.001477, -0.000443]). This reproduces the direction of the earlier dense-intervention result on the same STS13 set. It supports a reduction in this benchmark's cosine-score error, not broader generalization.
+
+That error reduction did not produce a resolved task-ranking improvement. Planned mixed minus uniform INT4 Spearman was +0.000286 with 95% CI [-0.001881, +0.002940]. Planned mixed minus the equal-byte layer swap was +0.000859 with CI [-0.001658, +0.003928]. Both intervals include zero. The task-level result therefore does not establish better semantic similarity quality.
+
+The planned mixed model stores 16,302,176 tensor bytes versus 14,311,520 for uniform INT4, an increase of 1,990,656 bytes (13.9%). Its peak PyTorch allocation while one model was resident was 2,267,136 bytes higher. On CUDA Graph replay, the planned model took 1.21770 ms versus 1.19144 ms for uniform INT4; the paired slowdown was +0.02610 ms (95% CI [+0.02411, +0.02827]). One-pair request latency and full-held-out wall time did not resolve a difference; their paired intervals include zero. Eager CUDA-event timing also did not resolve a difference.
+
+Decision: keep the adaptive layer choice experimental; it does not pass a deployment quality-memory-latency gate. The current allocator optimizes isolated-layer cosine-score error, but the product goal is task quality at a declared memory and latency budget. The proxy gain shrank after full checkpoint packing and did not move the task-ranking metric. This is a concrete reason to change the next planner: score joint packed configurations against the task objective, and require a same-size control before accepting a selected layer. The feature we ultimately want is an inspectable model builder that chooses per-layer precision under a real storage/latency budget, builds the checkpoint, and shows held-out evidence for every recommendation. This experiment is not that finished feature and is not a breakthrough claim.
+
+### Reproduce on Windows CMD
+
+These commands use the existing MiniLM sensitivity report and write fresh outputs. If an output already exists, choose another name because research reports are not overwritten.
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+cargo test --manifest-path research\rust_groupwise\Cargo.toml
+cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
+.venv\Scripts\python.exe research_budget_planner.py --input reports\research_minilm_sensitivity_128.json --budget-bytes 2912256 --output reports\repro_sts13_budget_plan.json
+.venv\Scripts\python.exe research_pack_budget_plan.py --plan reports\repro_sts13_budget_plan.json --source models\minilm\model.safetensors --output reports\repro_sts13_planned.safetensors --backend rust
+.venv\Scripts\python.exe research_pack_budget_plan.py --plan reports\repro_sts13_budget_plan.json --source models\minilm\model.safetensors --output reports\repro_sts13_equal_swap.safetensors --backend rust --preserve-layer encoder.layer.5.intermediate.dense
+.venv\Scripts\python.exe research_budget_plan_checkpoint_eval.py --planned-checkpoint reports\repro_sts13_planned.safetensors --equal-byte-checkpoint reports\repro_sts13_equal_swap.safetensors --output research_results\repro_sts13_packed_scores.json --batch-size 8 --max-length 64 --forward-repeats 5 --event-repeats 30 --request-repeats 25 --bootstrap-draws 2000 --seed 20261218 --min-free-mb 2048 --max-gpu-utilization 20
+.venv\Scripts\python.exe -m pytest -q
+```
