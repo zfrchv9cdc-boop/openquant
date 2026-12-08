@@ -1,0 +1,83 @@
+{
+  "status": "experimental_native_residual_packing_comparison",
+  "source": "models\\minilm\\model.safetensors",
+  "source_sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+  "layer_names": [
+    "encoder.layer.0.intermediate.dense.weight",
+    "encoder.layer.2.intermediate.dense.weight",
+    "encoder.layer.4.intermediate.dense.weight",
+    "encoder.layer.5.intermediate.dense.weight"
+  ],
+  "layer_shapes": {
+    "encoder.layer.0.intermediate.dense.weight": [
+      1536,
+      384
+    ],
+    "encoder.layer.2.intermediate.dense.weight": [
+      1536,
+      384
+    ],
+    "encoder.layer.4.intermediate.dense.weight": [
+      1536,
+      384
+    ],
+    "encoder.layer.5.intermediate.dense.weight": [
+      1536,
+      384
+    ]
+  },
+  "parameter_count": 2359296,
+  "importance_profile": "deterministic nonuniform synthetic profile; real activation calibration not included",
+  "importance_seed": null,
+  "group32_baseline": 32,
+  "group64_candidate": 64,
+  "python": "3.12.10",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+  "numpy": "2.5.4",
+  "rust_library": "C:\\Users\\ahaya\\OpenQuant\\research\\rust_groupwise\\target\\release\\openquant_rust_groupwise.dll",
+  "rust_thread_count": 16,
+  "repeats": 11,
+  "seed": 62012,
+  "selected_storage_bytes": 1474560,
+  "median_numpy_pack_seconds": 0.1235250999998243,
+  "median_rust_pack_seconds": 0.006872900001326343,
+  "median_paired_speedup": 17.972777135704906,
+  "paired_speedup_median_bootstrap_95pct": [
+    17.48820130187367,
+    18.41875774782477
+  ],
+  "paired_numpy_seconds": [
+    0.12287560000186204,
+    0.12340760000006412,
+    0.1230461999984982,
+    0.12338910000107717,
+    0.1246437000008882,
+    0.12458269999842742,
+    0.1235250999998243,
+    0.12417880000066361,
+    0.12335400000301888,
+    0.12431430000287946,
+    0.1244845000001078
+  ],
+  "paired_rust_seconds": [
+    0.00702620000083698,
+    0.006955100001505343,
+    0.006778999999369262,
+    0.006699099998513702,
+    0.006687700002657948,
+    0.007708000001002802,
+    0.006872900001326343,
+    0.006961899998714216,
+    0.0075254000003042165,
+    0.006615400001464877,
+    0.006867100000818027
+  ],
+  "exact_packed_bytes_scales_indices_and_fp16_residual_parity": true,
+  "limitations": [
+    "This measures offline CPU packing only, not GPU inference latency.",
+    "The weights come from MiniLM, but the importance profile is deterministic and synthetic.",
+    "Checkpoint I/O, calibration, Python process startup, and shared-library load time are excluded.",
+    "The native packer is optional and does not change the stable model execution path."
+  ]
+}

@@ -139,6 +139,163 @@ pub unsafe extern "C" fn oq_quantize_groupwise_int4(
     result.unwrap_or(PANIC)
 }
 
+/// Pack group-64 INT4 plus a deterministic activation-weighted sparse residual
+/// under the corresponding group-32 byte budget. Residual values are returned
+/// as f32 so the stable Python format layer can perform its existing FP16 cast.
+/// Return codes match oq_quantize_groupwise_int4.
+#[no_mangle]
+pub unsafe extern "C" fn oq_pack_sparse_residual_g64(
+    input_ptr: *const f32,
+    input_len: usize,
+    rows: usize,
+    cols: usize,
+    group32: usize,
+    group64: usize,
+    entries: usize,
+    importance_ptr: *const f32,
+    importance_len: usize,
+    data_ptr: *mut u8,
+    data_capacity: usize,
+    scales_ptr: *mut f32,
+    scales_capacity: usize,
+    indices_ptr: *mut u16,
+    indices_capacity: usize,
+    residuals_ptr: *mut f32,
+    residuals_capacity: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if group64 <= group32 || cols == 0 || cols - 1 > u16::MAX as usize {
+            return INVALID_ARGUMENT;
+        }
+        let (_, data32, scales32) = match layout(rows, cols, group32) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let (pad64, data64, scales64) = match layout(rows, cols, group64) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let scales32_bytes = match scales32.checked_mul(4) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let scales64_bytes = match scales64.checked_mul(4) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let budget_bytes = match data32.checked_add(scales32_bytes) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let used_bytes = match data64.checked_add(scales64_bytes) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let entry_count = match rows.checked_mul(entries) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let entry_bytes = match entry_count.checked_mul(4) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        let expected_input_len = match rows.checked_mul(cols) {
+            Some(value) => value,
+            None => return SIZE_OVERFLOW,
+        };
+        if entries > cols
+            || used_bytes > budget_bytes
+            || entry_bytes > budget_bytes - used_bytes
+            || input_ptr.is_null()
+            || importance_ptr.is_null()
+            || data_ptr.is_null()
+            || scales_ptr.is_null()
+            || (entries > 0 && (indices_ptr.is_null() || residuals_ptr.is_null()))
+            || input_len != expected_input_len
+            || importance_len != cols
+            || data_capacity < data64
+            || scales_capacity < scales64
+            || indices_capacity < entry_count
+            || residuals_capacity < entry_count
+        {
+            return INVALID_ARGUMENT;
+        }
+
+        let input = unsafe { slice::from_raw_parts(input_ptr, input_len) };
+        let importance = unsafe { slice::from_raw_parts(importance_ptr, importance_len) };
+        if !importance
+            .par_iter()
+            .all(|value| value.is_finite() && *value >= 0.0)
+        {
+            return NON_FINITE;
+        }
+        let data = unsafe { slice::from_raw_parts_mut(data_ptr, data64) };
+        let scales = unsafe { slice::from_raw_parts_mut(scales_ptr, scales64) };
+        if let Err(error) = quantize_into(input, rows, cols, group64, data, scales) {
+            return error;
+        }
+        if entries == 0 {
+            return OK;
+        }
+
+        let indices = unsafe { slice::from_raw_parts_mut(indices_ptr, entry_count) };
+        let residuals = unsafe { slice::from_raw_parts_mut(residuals_ptr, entry_count) };
+        let data_per_row = pad64 / 2;
+        let groups_per_row = pad64 / group64;
+        data.par_chunks(data_per_row)
+            .zip(scales.par_chunks(groups_per_row))
+            .zip(indices.par_chunks_mut(entries))
+            .zip(residuals.par_chunks_mut(entries))
+            .zip(input.par_chunks(cols))
+            .for_each(
+                |((((packed_row, scale_row), index_row), residual_row), input_row)| {
+                    let mut candidates: Vec<(f32, usize, f32)> = Vec::with_capacity(cols);
+                    for column in 0..cols {
+                        let byte = packed_row[column / 2];
+                        let nibble = if column % 2 == 0 {
+                            byte & 0x0f
+                        } else {
+                            byte >> 4
+                        };
+                        let signed = if nibble < 8 {
+                            nibble as i8
+                        } else {
+                            nibble as i8 - 16
+                        };
+                        let restored = (signed as f32) * scale_row[column / group64];
+                        let residual = input_row[column] - restored;
+                        let score = (residual * residual) * importance[column];
+                        candidates.push((score, column, residual));
+                    }
+                    candidates.sort_unstable_by(|left, right| {
+                        match (left.0.is_nan(), right.0.is_nan()) {
+                            (true, false) => std::cmp::Ordering::Greater,
+                            (false, true) => std::cmp::Ordering::Less,
+                            _ => right
+                                .0
+                                .total_cmp(&left.0)
+                                .then_with(|| left.1.cmp(&right.1)),
+                        }
+                    });
+                    for (offset, &(_, column, residual)) in
+                        candidates.iter().take(entries).enumerate()
+                    {
+                        index_row[offset] = column as u16;
+                        residual_row[offset] = residual;
+                    }
+                },
+            );
+        if residuals
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 65504.0)
+        {
+            return NON_FINITE;
+        }
+        OK
+    }));
+    result.unwrap_or(PANIC)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +331,40 @@ mod tests {
         );
         assert_eq!(layout(1, 2, 3), Err(INVALID_ARGUMENT));
         assert_eq!(layout(0, 2, 2), Err(INVALID_ARGUMENT));
+    }
+
+    #[test]
+    fn sparse_residual_respects_budget_and_stable_ties() {
+        let input = [0.0f32; 128];
+        let importance = [1.0f32; 64];
+        let mut data = [0u8; 64];
+        let mut scales = [0.0f32; 2];
+        let mut indices = [u16::MAX; 2];
+        let mut residuals = [f32::NAN; 2];
+        let status = unsafe {
+            oq_pack_sparse_residual_g64(
+                input.as_ptr(),
+                input.len(),
+                2,
+                64,
+                32,
+                64,
+                1,
+                importance.as_ptr(),
+                importance.len(),
+                data.as_mut_ptr(),
+                data.len(),
+                scales.as_mut_ptr(),
+                scales.len(),
+                indices.as_mut_ptr(),
+                indices.len(),
+                residuals.as_mut_ptr(),
+                residuals.len(),
+            )
+        };
+        assert_eq!(status, OK);
+        assert_eq!(indices, [0, 0]);
+        assert_eq!(residuals, [0.0, 0.0]);
+        assert_eq!(scales, [1.0, 1.0]);
     }
 }
