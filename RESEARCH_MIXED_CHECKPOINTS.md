@@ -197,3 +197,35 @@ cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
 .venv\Scripts\python.exe research_budget_plan_checkpoint_eval.py --planned-checkpoint reports\repro_sts13_planned.safetensors --equal-byte-checkpoint reports\repro_sts13_equal_swap.safetensors --output research_results\repro_sts13_packed_scores.json --batch-size 8 --max-length 64 --forward-repeats 5 --event-repeats 30 --request-repeats 25 --bootstrap-draws 2000 --seed 20261218 --min-free-mb 2048 --max-gpu-utilization 20
 .venv\Scripts\python.exe -m pytest -q
 ```
+
+
+## Lower-cost budget point: one query projection retained raw
+
+To see whether a smaller dense exception could be useful, the budget planner was rerun with a 1,419,264-byte budget for the four measured matrices. It selected encoder.layer.5.attention.self.query as the only raw matrix. The equal-tensor-size control instead retained encoder.layer.0.attention.self.query. Both checkpoints were packed with the Rust backend and loaded into the full model.
+
+This again uses the same previously examined filtered STS13 set: 794 pairs and 585 sentence components, with 2,000 component-bootstrap draws. The complete score vectors and timing samples are in research_results/mixed_budget_sts13_smallbudget_seed20261219.json. This is a second budget-point experiment, not independent task validation.
+
+| Comparison | Planned result | Paired change vs uniform INT4 | 95% component-bootstrap CI |
+|---|---:|---:|---:|
+| Pair cosine-score MAE vs FP32 | 0.023513 | -0.000141 | [-0.000276, +0.000016] |
+| STS13 Spearman | 0.803860 | +0.000462 | [-0.000525, +0.001294] |
+| CUDA Graph 8x64 median | 1.2088 ms | +0.02026 ms | [+0.01875, +0.02141] ms |
+
+Against the equal-tensor-size layer-swap control, the planned layer changed pair-score MAE by -0.0000565 (CI [-0.000233, +0.000149]) and task Spearman by +0.000503 (CI [-0.000595, +0.001373]); both intervals include zero. The model tensor storage is 14,809,184 bytes, which is 497,664 bytes (3.48%) above uniform INT4. Peak PyTorch allocation rose by the same 497,664 bytes. The safetensors checkpoint payload differs by 8 bytes between the two layer identities because the serialized header differs; the tensor payload inventory is equal, and the report records checkpoint and manifest sizes separately. The evaluator's equal-storage check therefore requires equal tensor storage and exposes serialized overhead instead of silently treating files as identical.
+
+**Decision: this lower-cost planner choice also fails the deployment gate.** Its task-quality interval does not show a gain, while its CUDA Graph replay is slower. Across both tested budgets, the larger exception lowered score reconstruction error but did not improve task ranking; the smaller exception did not resolve either error or task-ranking improvement. The current isolated-layer budget heuristic should not be exposed as an automatic production feature.
+
+The engineering direction remains a model-level budget compiler, but the next planner must choose among joint packed configurations using the task metric and measured latency, with a new score-blind evaluation set frozen before configuration search. Do not tune on STS13 again; it has served as a repeated diagnostic set.
+
+### Reproduce the lower-cost point on Windows CMD
+
+```cmd
+cd /d C:\Users\ahaya\OpenQuant
+cargo test --manifest-path research\rust_groupwise\Cargo.toml
+cargo build --release --manifest-path research\rust_groupwise\Cargo.toml
+.venv\Scripts\python.exe research_budget_planner.py --input reports\research_minilm_sensitivity_128.json --budget-bytes 1419264 --output reports\repro_sts13_smallbudget_plan.json
+.venv\Scripts\python.exe research_pack_budget_plan.py --plan reports\repro_sts13_smallbudget_plan.json --source models\minilm\model.safetensors --output reports\repro_sts13_smallbudget_planned.safetensors --backend rust
+.venv\Scripts\python.exe research_pack_budget_plan.py --plan reports\repro_sts13_smallbudget_plan.json --source models\minilm\model.safetensors --output reports\repro_sts13_smallbudget_swap.safetensors --backend rust --preserve-layer encoder.layer.0.attention.self.query
+.venv\Scripts\python.exe research_budget_plan_checkpoint_eval.py --planned-checkpoint reports\repro_sts13_smallbudget_planned.safetensors --equal-byte-checkpoint reports\repro_sts13_smallbudget_swap.safetensors --output research_results\repro_sts13_smallbudget_eval.json --batch-size 8 --max-length 64 --forward-repeats 5 --event-repeats 30 --request-repeats 25 --bootstrap-draws 2000 --seed 20261219 --min-free-mb 2048 --max-gpu-utilization 20
+.venv\Scripts\python.exe -m pytest -q
+```

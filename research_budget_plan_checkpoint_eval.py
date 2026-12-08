@@ -46,6 +46,27 @@ def validate_checkpoint(path, source_hash, mixed=False):
     return report
 
 
+def validate_equal_storage(planned, control):
+    """Require equal model tensor storage and report file/header overhead exactly."""
+    if planned.get("model_unique_tensor_storage_bytes") != control.get(
+            "model_unique_tensor_storage_bytes"):
+        raise ValueError("planned and equal-size control differ in model tensor storage")
+    return {
+        "model_tensor_storage_bytes_equal": True,
+        "planned_checkpoint_file_bytes": int(planned["checkpoint_file_bytes"]),
+        "control_checkpoint_file_bytes": int(control["checkpoint_file_bytes"]),
+        "checkpoint_file_bytes_delta_planned_minus_control": (
+            int(planned["checkpoint_file_bytes"]) - int(control["checkpoint_file_bytes"])),
+        "planned_manifest_bytes": int(planned["manifest_bytes"]),
+        "control_manifest_bytes": int(control["manifest_bytes"]),
+        "manifest_bytes_delta_planned_minus_control": (
+            int(planned["manifest_bytes"]) - int(control["manifest_bytes"])),
+        "checkpoint_and_manifest_bytes_delta_planned_minus_control": (
+            int(planned["checkpoint_and_manifest_bytes"])
+            - int(control["checkpoint_and_manifest_bytes"])),
+    }
+
+
 def task_metrics(labels, scores):
     labels = np.asarray(labels, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
@@ -259,9 +280,7 @@ def main(argv=None):
     control_report = validate_checkpoint(archives["equal_byte_layer_swap"], source_hash, mixed=True)
     if planned_report.get("equal_byte_control") or not control_report.get("equal_byte_control"):
         raise ValueError("planned and equal-byte checkpoint roles do not match conversion reports")
-    for key in ("checkpoint_and_manifest_bytes", "model_unique_tensor_storage_bytes"):
-        if planned_report.get(key) != control_report.get(key):
-            raise ValueError("planned and equal-byte control differ in " + key)
+    storage_audit = validate_equal_storage(planned_report, control_report)
 
     dataset, indices, actual_audit = load_heldout()
     audit_hash = validate_frozen_audit(a.sts13_audit, actual_audit)
@@ -376,6 +395,7 @@ def main(argv=None):
             "paired_deltas_vs_uniform_int4": latency_delta,
         },
         "decision_checks": {
+            **storage_audit,
             "planned_and_control_tensor_storage_equal": (
                 measured["adaptive_planned"]["model_unique_tensor_storage_bytes"]
                 == measured["equal_byte_layer_swap"]["model_unique_tensor_storage_bytes"]),
