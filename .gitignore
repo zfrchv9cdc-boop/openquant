@@ -9,5 +9,6 @@ dist/
 benchmark_*.txt
 reports/
 research/rust_groupwise/target/
+rust/target/
 
 models/
