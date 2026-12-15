@@ -2,6 +2,25 @@
 
 Experimental AI weight quantization and GPU benchmarking toolkit.
 
+## Native Rust toolchain
+
+OpenQuant's CPU-side quantization, SafeTensors checkpoint pack/unpack,
+checkpoint inspection, model analysis, CPU benchmark, and CPU report commands
+are implemented as a pure-Rust binary and library under [`rust/`](rust/README.md):
+
+```powershell
+cargo test --manifest-path rust/Cargo.toml
+cargo build --release --manifest-path rust/Cargo.toml
+rust\target\release\openquant.exe --help
+```
+
+The native `openquant` binary implements the CPU and checkpoint CLI commands,
+and its packed checkpoints load through the existing Python loader unchanged.
+The Python package remains for CUDA/Triton/PyTorch inference, sentence encoding,
+autotuning, and research scripts. See [`rust/README.md`](rust/README.md) for the
+exact command mapping and real MiniLM parity results (39 quantized matrices,
+all 143 archive tensors exact).
+
 ## Features
 - Symmetric INT8 and packed INT4 quantization
 - Groupwise INT4 compression
