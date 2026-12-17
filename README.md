@@ -1,5 +1,7 @@
 # OpenQuant
 
+[![CI](https://github.com/zfrchv9cdc-boop/openquant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zfrchv9cdc-boop/openquant/actions/workflows/ci.yml)
+
 OpenQuant is a Rust-native AI weight quantization and SafeTensors checkpoint toolkit. It provides a reusable library (`openquant`) and a single `openquant` command-line binary for CPU quantization, INT4 checkpoint packing/restoration, checkpoint inspection, portable INT8 manifest verification, model analysis, and reproducible CPU reports.
 
 Every source file on `main` is Rust. The earlier Python implementation and its CUDA/Triton/PyTorch research experiments are preserved on the `development/v0.7` branch.
