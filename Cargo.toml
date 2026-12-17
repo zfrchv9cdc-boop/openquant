@@ -1,0 +1,36 @@
+[package]
+name = "openquant"
+version = "0.7.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Rust-native AI weight quantization and SafeTensors checkpoint toolkit"
+repository = "https://github.com/zfrchv9cdc-boop/openquant"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "openquant"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openquant"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+half = "2.4"
+hex = "0.4"
+rand = "0.8"
+rand_chacha = "0.3"
+rand_distr = "0.4"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+strip = true

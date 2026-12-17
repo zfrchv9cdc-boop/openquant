@@ -1,3 +1,0 @@
-include research/rust_groupwise/Cargo.toml
-include research/rust_groupwise/Cargo.lock
-recursive-include research/rust_groupwise/src *.rs

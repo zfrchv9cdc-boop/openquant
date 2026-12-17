@@ -1,145 +1,106 @@
 # OpenQuant
 
-Experimental AI weight quantization and GPU benchmarking toolkit.
+OpenQuant is a Rust-native AI weight quantization and SafeTensors checkpoint toolkit. It provides a reusable library (`openquant`) and a single `openquant` command-line binary for CPU quantization, INT4 checkpoint packing/restoration, checkpoint inspection, portable INT8 manifest verification, model analysis, and reproducible CPU reports.
 
-## Native Rust toolchain
-
-OpenQuant's CPU-side quantization, SafeTensors checkpoint pack/unpack,
-checkpoint inspection, model analysis, CPU benchmark, and CPU report commands
-are implemented as a pure-Rust binary and library under [`rust/`](rust/README.md):
-
-```powershell
-cargo test --manifest-path rust/Cargo.toml
-cargo build --release --manifest-path rust/Cargo.toml
-rust\target\release\openquant.exe --help
-```
-
-The native `openquant` binary implements the CPU and checkpoint CLI commands,
-and its packed checkpoints load through the existing Python loader unchanged.
-The Python package remains for CUDA/Triton/PyTorch inference, sentence encoding,
-autotuning, and research scripts. See [`rust/README.md`](rust/README.md) for the
-exact command mapping and real MiniLM parity results (39 quantized matrices,
-all 143 archive tensors exact).
+Every source file on `main` is Rust. The earlier Python implementation and its CUDA/Triton/PyTorch research experiments are preserved on the `development/v0.7` branch.
 
 ## Features
-- Symmetric INT8 and packed INT4 quantization
-- Groupwise INT4 compression
-- Fused Triton INT4 GPU matrix multiplication
-- GPU benchmarking and kernel configuration testing
 
-## Requirements
-- Python 3.11 or newer
-- NumPy
-- NVIDIA CUDA GPU and compatible PyTorch/Triton for GPU features
+- Symmetric per-row INT4 and INT8 quantization with round-to-nearest-even and zero-row handling
+- Groupwise INT4 compression with Rayon-parallel row packing
+- Native SafeTensors reader/writer with strict header, shape, dtype, and offset validation
+- `openquant-int4-checkpoint-v1` pack/unpack, including mixed checkpoints that keep selected matrices raw
+- Native INT4 checkpoint inspection and portable INT8 `checkpoint-info` verification
+- `inspect-model`, `analyze-model`, `cpu`, and `report` commands
+- Compatible with the Python loader: native checkpoints load without conversion
+
+## Install and build
+
+```sh
+cargo test --locked
+cargo build --release --locked
+cargo install --path . --locked
+```
+
+The release binary is written to `target/release/openquant` (`target\release\openquant.exe` on Windows).
 
 ## Commands
-- openquant --version
-- openquant cpu
-- openquant gpu
-- openquant tune
 
-## Limitations
-This is an experimental prototype, not a complete LLM inference
-engine. Numerical quality and performance depend on the workload.
-GPU benchmarks exclude initial weight quantization and transfers.
+```sh
+# Pack a SafeTensors checkpoint into groupwise INT4
+openquant pack \
+  --input models/minilm/model.safetensors \
+  --output reports/minilm_int4.safetensors \
+  --group-size 32 --min-elements 4096
 
+# Keep selected eligible matrices raw
+openquant pack \
+  --input models/minilm/model.safetensors \
+  --output reports/minilm_mixed.safetensors \
+  --keep-raw pooler.dense.weight
 
-## Sentence encoding (experimental v0.7)
+# Inspect a packed checkpoint (text or JSON)
+openquant inspect --input reports/minilm_int4.safetensors
+openquant inspect --input reports/minilm_int4.safetensors --json
 
-Install the optional inference dependencies and prepare the
-compressed MiniLM checkpoint before using this command.
+# Restore a packed checkpoint
+openquant unpack \
+  --input reports/minilm_int4.safetensors \
+  --output reports/minilm_restored.safetensors
 
-Encode one sentence:
+# Verify a portable INT8 checkpoint manifest and payload hash
+openquant checkpoint-info --input path/to/int8_checkpoint.safetensors --json
 
-```text
-openquant encode --text "Hello world" --output reports/embedding.json
+# Analyze pretrained weights
+openquant inspect-model --input models/minilm/model.safetensors --limit 12
+openquant analyze-model \
+  --input models/minilm/model.safetensors \
+  --max-layers 6 --batch-size 8 --group-size 32 --seed 42 \
+  --output reports/real_model_rust.json
+
+# CPU benchmark and reproducible report
+openquant cpu --rows 1024 --cols 1024
+openquant report --rows 1024 --cols 1024 --seed 42 --group-size 32 \
+  --output reports/openquant_cpu.json
 ```
 
-Encode a UTF-8 file containing one sentence per line:
+Run `openquant --help` or `openquant <command> --help` for every option.
 
-```text
-openquant encode --input sentences.txt --output reports/batch.json
-```
+## Real-checkpoint parity
 
-Use `--graphs` to enable CUDA Graphs for repeated input shapes.
-One-shot encoding runs eagerly by default to avoid unnecessary
-capture overhead. Outputs contain text and embeddings, so handle
-the JSON files according to your data privacy requirements.
+The native implementation was verified against the Python/NumPy reference on the real `sentence-transformers/all-MiniLM-L6-v2` checkpoint (104 tensors, 90,868,376 bytes, group size 32, minimum 4,096 elements):
 
+- 39 matrices quantized
+- All 143 archive tensors (`raw`, `data`, `scales`) matched NumPy exactly, including dtype and shape
+- 104 restored tensors matched exactly in both directions: Python loaded the Rust checkpoint and Rust loaded the NumPy checkpoint
+- Mixed checkpoints with an eligible matrix kept raw matched in both backends
+- Packed size with manifest: 14,338,502 bytes in Rust versus 14,339,175 bytes in Python; the 673-byte difference is JSON header formatting only, every tensor payload is identical
 
+Quantization, groupwise scale rules, ties-to-even rounding, nibble order, padding, and dequantization are byte-exact with the original implementation.
 
-## Portable INT8 PyTorch checkpoints (experimental)
+## Repository layout
 
-OpenQuant can convert standard PyTorch `nn.Linear` layers to
-symmetric, weight-only INT8 and save the compressed model state
-using SafeTensors.
+| Path | Purpose |
+| --- | --- |
+| `src/quant.rs` | Symmetric INT4/INT8 and groupwise INT4 kernels |
+| `src/safetensors.rs` | SafeTensors parser, validator, and writer |
+| `src/checkpoint.rs` | `pack`, `unpack`, and `inspect` for `openquant-int4-checkpoint-v1` |
+| `src/checkpoint_info.rs` | Portable INT8 manifest verification (`openquant-torch-int8-v1`) |
+| `src/model.rs` | `inspect-model` and `analyze-model` |
+| `src/report.rs` | `cpu` benchmark and CPU quantization report |
+| `src/main.rs` | `openquant` command-line entry point |
+| `tests/` | Contract and CLI integration tests |
 
-Supported:
-- Nested standard linear layers
-- Inference on CPU or CUDA
-- Per-output-channel INT8 scales
-- Preserved biases
-- Mixed compressed/uncompressed modules
-- Checkpoint SHA-256 integrity validation
-- Restoration into a compatible architecture
+## Formats and compatibility
 
-Important limitations:
-- A compatible PyTorch model architecture is required.
-- Arbitrary model Python code is not serialized.
-- Training and optimizer state are not supported.
-- Other layer types are preserved but not automatically quantized.
-- Complex parameter sharing between distinct modules is not
-  guaranteed to survive conversion.
-- The checkpoint checksum detects corruption, not malicious
-  replacement of both the file and its manifest.
+- INT4 checkpoints use `"format": "openquant-int4-checkpoint-v1"` and record `"quantization_backend": "rust-native-v1"` in the manifest. The existing Python loader ignores the optional backend marker and loads native checkpoints unchanged.
+- `pack` accepts FP16/FP32 2D floating matrices meeting `--min-elements`; all other tensors are copied raw. `--group-size` must be even and at least 2.
+- `cpu`, `report`, and `analyze-model` use Rust's `ChaCha8Rng` / `rand_distr` for synthetic values instead of NumPy's PCG64 generator. Schemas, deterministic seeding, and metric definitions are preserved, but synthetic samples and their decimal metrics are not expected to equal NumPy bit-for-bit.
 
-Create and validate a portable checkpoint locally:
+## Scope
 
-    python demo_checkpoint_roundtrip_v07.py
+`main` contains the complete Rust CPU and checkpoint toolchain. The GPU/Triton/PyTorch experiments from the earlier Python line of work — CUDA kernel benchmarking, Triton autotuning, CUDA graph capture, MiniLM sentence encoding, and research scripts — remain on the `development/v0.7` branch alongside the original Python package.
 
-Run the checkpoint tests:
+## License
 
-    python -m pytest -q tests/test_int8_checkpoint_v07.py
-
-The saved checkpoint contains INT8 weights for converted layers
-and retains ordinary tensors for unconverted modules.
-
-
-
-## Inspect portable INT8 checkpoints
-
-Check a compressed checkpoint without loading a model:
-
-```text
-openquant checkpoint-info --input reports/demo_portable_int8.safetensors
-```
-
-Machine-readable information:
-
-```text
-openquant checkpoint-info --input reports/demo_portable_int8.safetensors --json
-```
-
-The inspector verifies the tensor file against the manifest's
-SHA-256 checksum and validates basic metadata.
-
-The checksum is not a cryptographic signature.
-Only load checkpoints from trusted sources.
-
-## Experimental groupwise INT4 checkpoint packing
-
-The checkpoint packer can use an optional Rust and Rayon implementation for
-CPU weight packing. With `backend="auto"`, it selects Rust when the native
-library is installed and falls back to the existing NumPy implementation when
-it is not. Use `backend="numpy"` to force the reference implementation or
-`backend="rust"` to require Rust. The Rust backend preserves the same packed
-INT4 tensors; it does not change model inference execution.
-
-The checkpoint command-line tool defaults to `auto`; the Python
-`pack_checkpoint` API keeps its `numpy` default for compatibility.
-
-On the local MiniLM checkpoint, seven paired measurements found a 1.85x
-median speedup for full checkpoint packing (95% bootstrap interval 1.79x to
-2.24x) with byte-identical packed tensor data. This is a conversion-time
-result, not an inference-latency claim. The Rust backend is optional because
-its wheel includes a platform-specific library.
+MIT. See [LICENSE](LICENSE).

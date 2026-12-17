@@ -1,4 +1,4 @@
-name: OpenQuant CI
+name: CI
 
 on:
   push:
@@ -8,75 +8,26 @@ permissions:
   contents: read
 
 jobs:
-  windows-cpu:
-    runs-on: windows-latest
+  rust:
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: 'pyproject.toml'
+          components: rustfmt, clippy
 
-      - name: Install build tools
-        run: python -m pip install --upgrade pip build twine pytest safetensors
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Build distributions
-        run: python -m build
+      - name: Run clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Validate distributions
-        shell: pwsh
-        run: |
-          $files = (Get-ChildItem dist\*).FullName
-          python -m twine check $files
+      - name: Run tests
+        run: cargo test --all-targets --locked
 
-      - name: Install built wheel
-        shell: pwsh
-        run: |
-          $wheel = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
-          python -m pip install $wheel
-
-      - name: Verify CLI outside repository
-        shell: pwsh
-        run: |
-          Push-Location $env:TEMP
-          try {
-            openquant --version
-            openquant cpu --rows 32 --cols 32
-          }
-          finally {
-            Pop-Location
-          }
-
-      - name: Run CPU tests
-        run: python -m pytest -q tests/test_quantization.py tests/test_report.py tests/test_model_eval.py tests/test_checkpoint.py tests/test_encode_cli_v07.py
-
-  windows-torch-cpu:
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: 'pyproject.toml'
-
-      - name: Install PyTorch and test dependencies
-        run: python -m pip install --upgrade pip ".[model,test]" torch
-
-      - name: Test portable INT8 checkpoints
-        run: |
-          python -m pytest -q tests/test_torch_int8.py
-          python -m pytest -q tests/test_int8_checkpoint_v07.py
-          python -m pytest -q tests/test_checkpoint_info_v07.py
-
-      - name: Verify dependency consistency
-        run: python -m pip check
+      - name: Build release binary
+        run: cargo build --release --locked
